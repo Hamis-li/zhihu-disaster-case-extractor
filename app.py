@@ -9,6 +9,9 @@ import requests
 import pandas as pd
 import concurrent.futures
 
+from case_bundle import (BODY_LIMIT, DIMENSIONS, build_bundle, bundle_bytes,
+                         quote_key, review_hints, verify_claim)
+
 # ============================================================
 # 知危鉴 · 灾害应急案例AI萃取助手 - 完整四层流程
 # 赛事：知乎黑客松 2026 校园新锐季 · 知识炼金场赛道
@@ -47,13 +50,6 @@ ERROR_MAP = {
     90001: "服务内部错误",
 }
 
-# 维度定义（用于萃取层）
-DIMENSIONS = [
-    ("事件概况", "🏗️"),
-    ("风险因素", "⚠️"),
-    ("应急处置措施", "🚑"),
-    ("经验教训", "📚"),
-]
 TIMELINE_NODES = ["预警", "发生", "响应", "处置", "复盘"]
 
 # 防幻觉萃取提示词（严格基于原文）
@@ -433,38 +429,6 @@ def call_zhihu_agent(messages, access_secret, model=MODEL_FAST):
     return ""
 
 
-def _quote_key(text):
-    """容忍排版空白，保留标点、数字和英文单词之间的分隔。"""
-    text = " ".join(text.split())
-    return re.sub(r"(?<=[\u4e00-\u9fff，。！？、；：]) (?=[\u4e00-\u9fff，。！？、；：])", "", text)
-
-
-def _verify_claim(item, source_key, content_field, quote_field):
-    """只保留能在本次输入正文中定位引文的条目，不把核验失败说成原文未提及。"""
-    unverified = ("⚠️引文未核实", "")
-    if not isinstance(item, dict):
-        return unverified
-    content = item.get(content_field)
-    if not isinstance(content, str) or not content.strip():
-        return unverified
-    content = content.strip()
-    if re.match(r"^(?:⚠️?\s*)?原文未提及", content):
-        return "⚠️原文未提及", ""
-
-    quote = item.get(quote_field)
-    if not isinstance(quote, str) or not re.search(r"[^\W_]", quote):
-        return unverified
-    quote = quote.strip()
-    if _quote_key(quote) in source_key:
-        return content, quote
-    # 模型常在整段摘录外加引号。只去掉成对的外层引号，不忽略正文标点。
-    if quote[0] + quote[-1] in ('""', "''", "“”", "‘’", "「」", "『』"):
-        quote = quote[1:-1].strip()
-        if _quote_key(quote) in source_key:
-            return content, quote
-    return unverified
-
-
 def extract_case_info(original_text, access_secret, model=MODEL_FAST, title="", author="", comments=None):
     """
     案例萃取：调用直答Agent，按四维结构化提取案例信息。
@@ -485,7 +449,7 @@ def extract_case_info(original_text, access_secret, model=MODEL_FAST, title="", 
         context_parts.append(f"【精选评论】{comment_text}")
     context = "\n".join(context_parts)
 
-    body = original_text[:6000]
+    body = original_text[:BODY_LIMIT]
     full_input = f"{context}\n\n原文：\n{body}" if context else body
     # 用占位符替换而非 format()：模板内含 JSON 示例大括号，format 会误解析为占位符
     prompt = EXTRACT_PROMPT_TEMPLATE.replace("__ORIGINAL_TEXT__", full_input)
@@ -522,11 +486,11 @@ def extract_case_info(original_text, access_secret, model=MODEL_FAST, title="", 
         return {}
 
     # 只将核验后的四维结果交给风险分析、复盘和导出，忽略模型自报的统计值。
-    source_key = _quote_key(body)
+    source_key = quote_key(body)
     verified = {}
     has_evidence = 0
     for dim_name, _ in DIMENSIONS:
-        content, quote = _verify_claim(result.get(dim_name), source_key, "内容", "证据片段")
+        content, quote = verify_claim(result.get(dim_name), source_key, "内容", "证据片段")
         verified[dim_name] = {"内容": content, "证据片段": quote}
         if quote:
             has_evidence += 1
@@ -621,11 +585,11 @@ def extract_timeline(case, access_secret, model=MODEL_FAST):
     if not isinstance(result, dict) or not any(node in result for node in TIMELINE_NODES):
         return {}
 
-    source_key = _quote_key(body)
+    source_key = quote_key(body)
     timeline = {}
     for node in TIMELINE_NODES:
         item = result.get(node)
-        action, quote = _verify_claim(item, source_key, "动作", "证据")
+        action, quote = verify_claim(item, source_key, "动作", "证据")
         when = item.get("时间") if quote else None
         timeline[node] = {
             "时间": when if isinstance(when, str) and when.strip() else "—",
@@ -1565,6 +1529,26 @@ else:
     # 导出报告
     st.markdown("---")
     st.subheader("📤 导出报告")
+    try:
+        bundle = build_bundle(st.session_state.extracted_cases)
+    except ValueError as exc:
+        st.info(str(exc))
+    else:
+        count = len(bundle["cases"])
+        excluded = len(st.session_state.extracted_cases) - count
+        st.caption(f"待审案例包共 {count} 条，已排除 {excluded} 条重复记录或无匹配引文的案例。"
+                   "只导出标题、来源、结论和匹配引文。请先检查敏感信息，导入知危鉴后仍需人工复核。")
+        for hint in review_hints(bundle):
+            st.warning(hint)
+        st.download_button(
+            label="⬇️ 导出知危鉴待审案例包（JSON）",
+            data=bundle_bytes(bundle),
+            file_name=f"知危鉴_待审案例_{time.strftime('%Y%m%d_%H%M')}.json",
+            mime="application/json",
+            on_click="ignore",
+        )
+        st.caption("下载后，前往[知危鉴](https://zhiweijian-4htwmwawbylnwo4jdnfuvn.streamlit.app/) → 灾害案例库 → 导入与审核。请逐篇核对，文件不会自动发送。")
+
     export_md = export_cases_markdown(
         st.session_state.extracted_cases,
         st.session_state.get("last_commonality", ""),

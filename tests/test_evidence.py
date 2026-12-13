@@ -140,6 +140,18 @@ class EvidenceTests(unittest.TestCase):
         for unsupported in ("示例二", "示例三", "示例四", "评论文字", "虚构片段"):
             self.assertNotIn(unsupported, report + rendered)
 
+    def test_download_review_bundle_alongside_markdown_only_for_matched_claims(self):
+        self.extract("导出正文", {"事件概况": {"内容": "降雨", "证据片段": "正文"}})
+        by_mime = {call.kwargs["mime"]: call.kwargs["data"] for call in self.download.call_args_list}
+        self.assertIn("降雨", by_mime["text/markdown"])
+        bundle = json.loads(by_mime["application/json"])
+        self.assertEqual(bundle["cases"][0]["evidence"][0]["quote"], "正文")
+        self.extract("无引文正文", {"事件概况": {"内容": "降雨", "证据片段": "找不到"}})
+        self.download.reset_mock()
+        self.app.run()
+        self.assertFalse(self.app.exception)
+        self.assertEqual([c.kwargs["mime"] for c in self.download.call_args_list], ["text/markdown"])
+
     def test_formatting_and_source_boundaries(self):
         cases = self.extract("正文，\n下一行。10 20".ljust(6000) + "截断部分", {
             "事件概况": {"内容": "概况", "证据片段": " “正文，下一行。” "},
