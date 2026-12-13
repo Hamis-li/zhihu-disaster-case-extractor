@@ -13,14 +13,17 @@ class EvidenceTests(unittest.TestCase):
         self.app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=15)
         self.app.session_state["oauth_user"] = {"fullname": "离线测试"}
         self.post = self.enterContext(patch("requests.post"))
-        self.enterContext(patch("requests.get", side_effect=AssertionError("Unexpected GET")))
+        self.get = self.enterContext(patch("requests.get", side_effect=AssertionError("Unexpected GET")))
         self.download = self.enterContext(patch("streamlit.download_button"))
+
+    def click(self, label):
+        next(b for b in self.app.button if b.label == label).click().run()
+        self.assertFalse(self.app.exception)
 
     def click_with_response(self, label, result):
         message = {"content": json.dumps(result, ensure_ascii=False)}
         self.post.return_value.json.return_value = {"choices": [{"message": message}]}
-        next(b for b in self.app.button if b.label == label).click().run()
-        self.assertFalse(self.app.exception)
+        self.click(label)
 
     def extract(self, body, result):
         self.app.session_state["search_results"] = [{
@@ -80,6 +83,56 @@ class EvidenceTests(unittest.TestCase):
         self.assertFalse(self.extract("无效返回", [None]))
         self.download.assert_not_called()
         self.assertTrue(any("已跳过" in w.value for w in self.app.warning))
+
+    def test_extraction_retries_after_failure_then_reuses_success(self):
+        self.assertFalse(self.extract("重试正文", None))
+        self.click_with_response("🃏 萃取选中案例", {
+            "事件概况": {"内容": "重试成功", "证据片段": "重试正文"},
+        })
+        self.assertEqual(self.post.call_count, 2)
+        self.assertIn("重试成功", self.download.call_args.kwargs["data"])
+        self.click("🃏 萃取选中案例")
+        self.assertEqual(self.post.call_count, 2)
+
+    def test_quick_search_replaces_keyword_and_resets_selection(self):
+        previous = self.extract("保留原材料", {
+            "事件概况": {"内容": "原案例", "证据片段": "保留原材料"},
+        })
+        self.get.side_effect = None
+        self.get.return_value.json.return_value = {"Code": 0, "Data": {"Items": [
+            {"ContentID": 10, "Title": "台风案例", "ContentText": "台风预警"},
+        ]}}
+        self.app.text_input(key="search_keyword").input("山洪").run()
+        self.click("台风")
+        self.assertEqual(self.get.call_args.kwargs["params"]["Query"], "台风")
+        self.assertEqual(self.app.text_input(key="search_keyword").value, "台风")
+        self.assertFalse(self.app.checkbox(key="chk_0").value)
+        self.app.checkbox(key="chk_0").check().run()
+        self.click("检索")
+        self.assertEqual(self.get.call_count, 1)
+        self.assertTrue(self.app.checkbox(key="chk_0").value)
+
+        self.app.text_input(key="search_keyword").input("滑坡")
+        self.get.return_value.json.return_value = {"Code": 0, "Data": {"Items": []}}
+        self.click("检索")
+        self.assertEqual(self.app.session_state["search_results"], [])
+        self.assertFalse(self.app.checkbox)
+        self.assertEqual(self.app.session_state["extracted_cases"], previous)
+
+    def test_search_retries_after_error_then_caches_valid_empty_result(self):
+        self.app.run()
+        self.app.text_input(key="cfg_secret").input("test-only")
+        self.app.text_input(key="search_keyword").input("重试检索")
+        self.get.side_effect = None
+        self.get.return_value.json.return_value = {"Code": 90001}
+        self.click("检索")
+        self.assertTrue(any("90001" in m.value for m in self.app.info))
+        self.get.return_value.json.return_value = {"Code": 0, "Data": {"Items": []}}
+        self.click("检索")
+        self.assertEqual(self.get.call_count, 2)
+        self.assertFalse(any("90001" in m.value for m in self.app.info))
+        self.click("检索")
+        self.assertEqual(self.get.call_count, 2)
 
     def test_failed_replacement_keeps_the_previous_batch(self):
         previous = self.extract("原有正文", {
