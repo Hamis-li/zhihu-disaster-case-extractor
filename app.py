@@ -11,6 +11,7 @@ import concurrent.futures
 
 from case_bundle import (BODY_LIMIT, DIMENSIONS, _source_url, build_bundle, bundle_bytes,
                          quote_key, verify_claim)
+from case_receipt import MAX_RECEIPT_BYTES, check_receipt
 from event_review import review_cases
 
 # ============================================================
@@ -169,6 +170,16 @@ def build_oauth_auth_url(app_id, redirect_uri, state):
     return ZHIHU_OAUTH_AUTHORIZE + "?" + urllib.parse.urlencode(params)
 
 
+def render_oauth_login(app_id, redirect_uri, key):
+    """侧栏与正文共用同一个两步授权流程。仅在用户点击时创建 state。"""
+    if st.button("🔑 登录知乎账号", key=key, type="primary", width="stretch"):
+        import secrets
+        state = secrets.token_urlsafe(16)
+        st.session_state.oauth_state = state
+        auth_url = build_oauth_auth_url(app_id, redirect_uri, state)
+        st.link_button("前往知乎授权", auth_url, width="stretch", key=f"{key}_next")
+
+
 def exchange_oauth_token(app_id, app_key, redirect_uri, code):
     """
     用 authorization_code 换取 OAuth access_token。
@@ -192,14 +203,14 @@ def exchange_oauth_token(app_id, app_key, redirect_uri, code):
         token = data.get("access_token") or (data.get("data") or {}).get("access_token") if isinstance(data.get("data"), dict) else data.get("access_token")
         if token:
             return token, ""
-        # 透传服务端真实错误（如 code=20001 "Access denied: not exists"），便于定位
-        biz_msg = data.get("data") if isinstance(data.get("data"), str) else data.get("message") or data.get("Message")
-        err = f"服务端返回 code={data.get('code')}：{biz_msg or '未返回 access_token'}"
+        # 不回显响应正文、请求参数或异常中的授权地址。
+        err = "服务端未发放登录令牌，请重新授权。"
         record_error(f"OAuth 换取 token 失败: {err}")
         return "", err
-    except Exception as e:
-        record_error(f"OAuth 换取 token 异常: {e}")
-        return "", f"请求异常：{e}"
+    except Exception:
+        err = "暂时无法完成授权请求，请稍后重试。"
+        record_error(err)
+        return "", err
 
 
 def _parse_oauth_user(data):
@@ -244,9 +255,9 @@ def fetch_oauth_user(access_token, access_secret):
             user = _parse_oauth_user(resp.json())
             if user:
                 return user
-            last_err = f"HTTP {resp.status_code}: {resp.text[:200]}"
-        except Exception as e:
-            last_err = str(e)
+            last_err = f"HTTP {resp.status_code}"
+        except Exception:
+            last_err = "用户信息请求异常"
     record_error(f"OAuth 获取用户信息失败: {last_err}")
     return None
 
@@ -305,7 +316,6 @@ def handle_oauth_callback():
                 st.session_state["oauth_user"] = {"fullname": "知乎用户", "_oauth_token": access_token, "_profile_pending": True}
                 st.session_state["oauth_error"] = "已登录，但用户资料拉取失败（不影响登录状态）"
         else:
-            # 透传真实原因，便于区分：凭证无效 / code 过期 / 回调地址不匹配
             st.session_state["oauth_error"] = f"登录失败（换取令牌被拒）：{token_err}"
 
     st.session_state.pop("oauth_state", None)
@@ -939,6 +949,8 @@ def replace_case_results(cases):
     st.session_state.pop("timeline_case_sel", None)
     st.session_state.pop("bundle_review", None)
     st.session_state.pop("bundle_omit", None)
+    # 即使重新萃取出完全相同的材料，上一批的文件与增量选择也不应沿用。
+    st.session_state["receipt_batch"] = st.session_state.get("receipt_batch", 0) + 1
 
 
 def review_before_export(bundle):
@@ -990,7 +1002,52 @@ def review_before_export(bundle):
     omitted = st.multiselect("本次 JSON 暂不导出", range(1, len(rows) + 1),
                              format_func=lambda n: f"第 {n} 条 · {rows[n - 1]['title'][:28]}",
                              key="bundle_omit", placeholder="默认保留全部材料，可按序号手动排除")
-    return {**bundle, "cases": [row for n, row in enumerate(rows, 1) if n not in omitted]}
+    return [n for n in range(1, len(rows) + 1) if n not in omitted]
+
+
+def receipt_export(bundle, numbers):
+    """先应用人工排除，再依据明确选择过滤本次下载。保持原序号方便对读。"""
+    rows = [bundle["cases"][n - 1] for n in numbers]
+    selected = {**bundle, "cases": rows}
+    if not rows:
+        return selected
+    with st.expander("审核回执核对"):
+        st.caption("请手动上传知危鉴导出的审核回执（JSON，最多 50 条、64 KiB）。"
+                   "文件交给当前应用核对，不转发给知乎或模型。请勿上传完整备份。"
+                   "回执只反映导出当时的关联状态，无法证明内容真实，也不会改变审核结果。")
+        batch = st.session_state.get("receipt_batch", 0)
+        fingerprint = hashlib.sha256(bundle_bytes(bundle)).hexdigest()
+        upload = st.file_uploader("选择知危鉴审核回执", type=["json"], max_upload_size=1,
+                                  key=f"receipt_{batch}_{fingerprint}")
+        if upload is None:
+            return selected
+        try:
+            if upload.size > MAX_RECEIPT_BYTES:
+                raise ValueError("审核回执不能超过 64 KiB。")
+            result = check_receipt(rows, upload.getvalue())
+        except ValueError as exc:
+            st.warning(f"{exc} 本次不按回执排除材料。")
+            return selected
+
+        st.markdown(f"**已关联 {len(result.linked)} 条** · 待审 {len(result.pending)} 条 · "
+                    f"无记录 {len(result.missing)} 条 · 多余 {len(result.extra)} 条")
+        st.caption("只核对手动排除后剩余的材料。表中沿用上方原序号。"
+                   "标题、来源、结论或引文有改动时，材料编号也会变化。")
+        st.dataframe([
+            {"原序号": numbers[i - 1], "回执状态": "已关联" if i in result.linked else
+             "待审" if i in result.pending else "无记录", "材料标题": row["title"]}
+            for i, row in enumerate(rows, 1)
+        ], hide_index=True)
+        if result.extra:
+            st.caption("回执中的多余项为第 " + "、".join(map(str, result.extra))
+                       + " 条。它们不在当前待导出材料中，已忽略。")
+        if not result.linked:
+            return selected
+        # 上传新文件或改变手动排除范围后，默认重新保留全部候选。
+        choice = hashlib.sha256(bundle_bytes(selected)).hexdigest()
+        if st.checkbox("只导出未关联材料（待审和无记录）", key=f"receipt_only_{upload.file_id}_{choice}"):
+            return {**selected, "cases": [row for i, row in enumerate(rows, 1) if i not in result.linked]}
+        return selected
 
 
 # ============================================================
@@ -1010,7 +1067,17 @@ st.markdown("""<style>
 html, body, [data-testid="stAppViewContainer"] { background: #F8FAFC !important; }
 [data-testid="stHeader"] { background: rgba(248,250,252,0.9) !important; }
 [data-testid="stSidebar"] { background: #FFFFFF !important; border-right: 1px solid #E2E8F0 !important; }
-.block-container { padding-top: 1.6rem !important; max-width: 1280px; }
+.block-container { padding-top: calc(4.75rem + env(safe-area-inset-top, 0px)) !important; max-width: 1280px; }
+.brand-banner { margin-bottom: 16px; padding: 26px 30px; border-radius: 14px; background: linear-gradient(120deg, #0666ef, #0044aa); color: white; }
+.brand-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 16px; font-size: 38px; line-height: 1.2; font-weight: 900; }
+.brand-heading span { font-size: 18px; font-weight: 600; }
+.brand-summary { margin-top: 10px; font-size: 14px; line-height: 1.6; }
+.st-key-login_panel { background: white; }
+.st-key-oauth_login button[data-testid], .st-key-oauth_login_main button[data-testid] { min-height: 48px; background: #0859cd !important; }
+.st-key-login_panel [data-testid="stCaptionContainer"] { opacity: 1; }
+.st-key-login_panel [data-testid="stCaptionContainer"] p { color: #475569 !important; }
+.st-key-oauth_login button p, .st-key-oauth_login_main button p { color: white !important; }
+.st-key-oauth_login_next a, .st-key-oauth_login_main_next a { min-height: 48px; }
 h1 { font-family: 'Helvetica Neue', 'Microsoft YaHei', 'PingFang SC', sans-serif !important; font-weight: 900 !important; font-size: 2.4rem !important; color: #0F172A !important; letter-spacing: -0.02em !important; }
 h2 { font-family: 'Helvetica Neue', 'Microsoft YaHei', sans-serif !important; font-weight: 800 !important; font-size: 1.4rem !important; color: #0F172A !important; }
 h3 { font-family: 'Helvetica Neue', 'Microsoft YaHei', sans-serif !important; font-weight: 700 !important; color: #0F172A !important; }
@@ -1064,15 +1131,20 @@ hr { border-color: #E2E8F0 !important; }
   [data-testid="stHorizontalBlock"] { gap: 0.3rem !important; }
   h1 { font-size: 1.8rem !important; }
   h2 { font-size: 1.2rem !important; }
-  .block-container { padding-top: 0.8rem !important; padding-left: 0.8rem !important; padding-right: 0.8rem !important; }
+  .block-container { padding-left: 0.8rem !important; padding-right: 0.8rem !important; }
+  .brand-banner { padding: 18px 20px; }
+  .brand-heading { display: grid; font-size: 30px; }
+  .brand-heading span { font-size: 17px; }
+  .brand-summary { font-size: 13px; margin-top: 6px; }
+  .st-key-login_panel h3 { font-size: 1.25rem !important; }
 }
 </style>""", unsafe_allow_html=True)
 
 # 知乎蓝头部：巨型粗体标题 + 知乎蓝渐变封面
 st.markdown("""
-<div style="background: linear-gradient(120deg, #0066FF, #0044AA); color: #FFFFFF; padding: 26px 30px; margin-bottom: 10px; border-radius: 10px;">
-  <div style="font-family: 'Helvetica Neue', 'Microsoft YaHei', sans-serif; font-weight: 900; font-size: 38px; letter-spacing: -0.02em; line-height: 1.15;">知危鉴 <span style="font-size:18px; font-weight:600; opacity:0.8;">· 灾害应急案例AI萃取助手</span></div>
-  <div style="font-size: 13px; opacity: 0.92; font-weight: 500; margin-top: 6px; letter-spacing: 0.02em;">让每一条应急经验都有据可查 · 知乎黑客松 2026 · 知识炼金场</div>
+<div class="brand-banner">
+  <div class="brand-heading" role="heading" aria-level="1">知危鉴<span>灾害应急案例 AI 萃取助手</span></div>
+  <div class="brand-summary">让每一条应急经验都有据可查</div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -1128,35 +1200,37 @@ with st.sidebar:
     elif oauth_app_id and oauth_app_key:
         # 未登录但有配置：显示登录按钮
         st.caption("🔓 登录后解锁：多案例萃取 · 时间线 · 对比分析 · 复盘报告 · 导出 · 追问")
-        if st.button("🔑 登录知乎账号", key="oauth_login", type="primary"):
-            import secrets as _secrets
-            state = _secrets.token_urlsafe(16)
-            st.session_state.oauth_state = state
-            auth_url = build_oauth_auth_url(oauth_app_id, oauth_redirect, state)
-            st.link_button("👉 点此跳转知乎授权页", auth_url)
+        render_oauth_login(oauth_app_id, oauth_redirect, "oauth_login")
     else:
         # 未配置 OAuth
         st.caption("⚙️ 尚未配置知乎登录（需在部署 Secrets 配置 App ID / App Key）")
         with st.expander("📋 OAuth 配置状态诊断"):
             st.caption(f"App ID: {'✅ 已配置' if oauth_app_id else '❌ 未配置'}")
             st.caption(f"App Key: {'✅ 已配置' if oauth_app_key else '❌ 未配置'}")
-            st.caption(f"回调地址: {oauth_redirect}")
+            st.caption("回调地址已配置" if oauth_redirect else "缺少回调地址")
     if oauth_error:
         st.warning(oauth_error)
     st.markdown("---")
 
-st.markdown("---")
-
-# 未登录时显示登录引导页面，不展示任何功能
+# 登录前只显示使用说明和授权入口。
 if not oauth_user:
     if not (oauth_app_id and oauth_app_key):
         st.warning("当前站点尚未配置知乎登录。请联系部署者配置 App ID 和 App Key，完成后刷新页面。")
         st.stop()
-    st.markdown("""<div style="background: linear-gradient(135deg, #F0F4FF, #FAF5FF); border: 2px solid #0066FF; border-radius: 14px; padding: 28px 30px; margin: 10px 0 20px;">
-    <div style="font-weight: 800; color: #0066FF; font-size: 1.3rem;">🔒 登录知乎账号后开启使用</div>
-    <div style="color: #334155; font-size: 0.92rem; margin-top: 8px; line-height: 1.8;">知危鉴提供完整的四层应急案例萃取链路：<br>🔍 智能检索 → 🃏 案例萃取 → 📊 案例分析 → 🧠 AI综合复盘<br>登录后即可使用全部功能，包括多案例并发萃取、时间线、横向对比、复盘报告导出、多轮追问。</div>
-    <div style="color: #64748B; font-size: 0.85rem; margin-top: 10px;">👉 请在左侧栏点击「🔑 登录知乎账号」完成授权</div>
-    </div>""", unsafe_allow_html=True)
+    with st.container(border=True, key="login_panel"):
+        intro, handoff = st.columns(2, gap="large")
+        with intro:
+            st.subheader("从知乎文章整理案例", anchor=False)
+            st.write("登录后可检索文章、核对原文引文、对比处置过程，并导出复盘报告。")
+            render_oauth_login(oauth_app_id, oauth_redirect, "oauth_login_main")
+            st.caption("点击登录，再选择「前往知乎授权」。请勿分享授权链接。")
+            if oauth_error:
+                st.warning(oauth_error)
+        with handoff:
+            st.subheader("与灾害案例库配合使用", anchor=False)
+            st.markdown("把待审案例包手动导入[知危鉴](https://zhiweijian-4htwmwawbylnwo4jdnfuvn.streamlit.app/)的「灾害案例库 → 导入与审核」。")
+            st.write("人工关联后，在本页「导出报告 → 审核回执核对」上传回执，可只导出未关联材料。")
+            st.caption("两端不会自动同步。回执只含材料编号和关联状态，请勿上传工作区备份。")
     st.stop()
 
 with st.sidebar:
@@ -1605,10 +1679,12 @@ else:
         excluded = len(st.session_state.extracted_cases) - count
         st.caption(f"可导出材料共 {count} 条，已排除 {excluded} 条重复记录或无匹配引文的案例。"
                    "只导出标题、来源、结论和匹配引文。请先检查敏感信息，导入知危鉴后仍需人工复核。")
-        selected_bundle = review_before_export(bundle)
+        numbers = review_before_export(bundle)
+        selected_bundle = receipt_export(bundle, numbers)
+        kept = len(selected_bundle["cases"])
+        st.caption(f"本次 JSON 保留 {kept} 条，手动排除 {count - len(numbers)} 条，"
+                   f"按回执排除 {len(numbers) - kept} 条。萃取结果和 Markdown 仍保留全部案例。")
         if selected_bundle["cases"]:
-            kept = len(selected_bundle["cases"])
-            st.caption(f"本次 JSON 保留 {kept} 条，手动排除 {count - kept} 条。萃取结果和 Markdown 仍保留全部案例。")
             st.download_button(
                 label="⬇️ 导出知危鉴待审案例包（JSON）",
                 data=bundle_bytes(selected_bundle),
@@ -1617,6 +1693,8 @@ else:
                 on_click="ignore",
             )
             st.caption("下载后，前往[知危鉴](https://zhiweijian-4htwmwawbylnwo4jdnfuvn.streamlit.app/) → 灾害案例库 → 导入与审核。请逐篇核对，文件不会自动发送。")
+        elif numbers:
+            st.info("回执中本批材料均已关联。如需重新导出，请取消「只导出未关联材料」。")
         else:
             st.info("已排除全部材料。取消排除至少一条即可下载 JSON，Markdown 仍保留全部案例。")
 
