@@ -9,8 +9,9 @@ import requests
 import pandas as pd
 import concurrent.futures
 
-from case_bundle import (BODY_LIMIT, DIMENSIONS, build_bundle, bundle_bytes,
-                         quote_key, review_hints, verify_claim)
+from case_bundle import (BODY_LIMIT, DIMENSIONS, _source_url, build_bundle, bundle_bytes,
+                         quote_key, verify_claim)
+from event_review import review_cases
 
 # ============================================================
 # 知危鉴 · 灾害应急案例AI萃取助手 - 完整四层流程
@@ -745,6 +746,14 @@ def generate_review_report(extracted_cases, commonality_summary, access_secret, 
     return call_zhihu_agent(messages, access_secret, model=model)
 
 
+def public_link(case):
+    """展示、报告和追问也使用待审包的链接规则。无效链接留给导出校验提示。"""
+    try:
+        return _source_url(case.get("url"))
+    except ValueError:
+        return ""
+
+
 def ask_followup(question, extracted_cases, access_secret, model=MODEL_FAST, history=None):
     """
     追问：用户针对案例提问，LLM基于原文证据回答。
@@ -761,7 +770,7 @@ def ask_followup(question, extracted_cases, access_secret, model=MODEL_FAST, his
         for dim_name, _ in DIMENSIONS:
             d = extract.get(dim_name, {})
             material += f"{dim_name}: {d.get('内容', '')}\n证据: {d.get('证据片段', '')}\n"
-        material += f"原文链接: {case.get('url', '')}\n"
+        material += f"原文链接: {public_link(case)}\n"
 
     prompt = f"""你是应急案例问答助手。基于以下案例材料（含原文证据片段），回答用户问题。
 **严格基于提供的材料，不编造未提及的事件、数据、时间。如果材料中没有答案，明确回答"根据已有材料无法回答此问题"。**
@@ -851,7 +860,7 @@ def export_cases_markdown(extracted_cases, commonality_summary="", review_report
 
     for i, case in enumerate(extracted_cases, 1):
         lines.append(f"\n---\n\n## 案例{i}：{case.get('title', '未知')}\n")
-        lines.append(f"**原文链接**：{case.get('url', '无')}\n")
+        lines.append(f"**原文链接**：{public_link(case) or '无有效链接'}\n")
         extract = case.get("extract", {})
         completeness = extract.get("completeness", {})
         if completeness:
@@ -928,6 +937,60 @@ def replace_case_results(cases):
     st.session_state.restored_hint = bool(cases)
     st.session_state.pop("ask_input", None)
     st.session_state.pop("timeline_case_sel", None)
+    st.session_state.pop("bundle_review", None)
+    st.session_state.pop("bundle_omit", None)
+
+
+def review_before_export(bundle):
+    """原始序号始终对应本次通过引文核对的材料。只过滤下载副本。"""
+    rows = bundle["cases"]
+    review = review_cases(rows)
+    near = sum(pair.similar for pair in review.matches)
+    st.markdown("**导出前核对**")
+    st.caption(f"同一事件候选 {len(review.groups)} 组 · 引文近重复 {near} 对 · "
+               f"来源或引文需核对 {len(review.issues)} 条。仅比对本批标题、来源与匹配引文，不调用模型。")
+    options = {}
+    for pair in review.matches:
+        signals = []
+        if pair.event:
+            signals.append("同一事件候选")
+        if pair.similar:
+            signals.append("近重复")
+        first, second = pair.numbers
+        options[pair.numbers] = f"第 {first}、{second} 条 · {' / '.join(signals) or '来源或引文重复'}"
+    for number, row in enumerate(rows, 1):
+        flag = " · 请核对" if number in review.issues else ""
+        options[(number,)] = f"第 {number} 条{flag} · {row['title'][:28]}"
+
+    with st.expander("对读引文与来源", expanded=bool(review.matches)):
+        st.caption("日期、地点和灾种吻合时才提示同一事件。不同来源可能转载同一材料，"
+                   "引文相似度不能证明结论正确。请核对事发时间、地名和数字。")
+        for i, group in enumerate(review.groups, 1):
+            st.markdown(f"**事件候选组 {i}**　材料第 {'、'.join(map(str, group))} 条")
+        selected = st.selectbox("选择一对材料或单篇查看", list(options),
+                                format_func=options.get, key="bundle_review")
+        match = next((p for p in review.matches if p.numbers == selected), None)
+        if match:
+            st.info(" · ".join(match.reasons))
+        for col, number in zip(st.columns(len(selected)), selected):
+            row = rows[number - 1]
+            with col:
+                st.markdown(f"**第 {number} 条**")
+                st.text(row["title"])
+                if number in review.issues:
+                    st.warning(" · ".join(review.issues[number]))
+                if row["source_id"]:
+                    st.text(f"来源编号 {row['source_id']}")
+                if row["source_url"]:
+                    st.text(row["source_url"])
+                for item in row["evidence"]:
+                    st.caption(item["dimension"])
+                    st.text(f"结论　{item['claim']}\n引文　{item['quote']}")
+
+    omitted = st.multiselect("本次 JSON 暂不导出", range(1, len(rows) + 1),
+                             format_func=lambda n: f"第 {n} 条 · {rows[n - 1]['title'][:28]}",
+                             key="bundle_omit", placeholder="默认保留全部材料，可按序号手动排除")
+    return {**bundle, "cases": [row for n, row in enumerate(rows, 1) if n not in omitted]}
 
 
 # ============================================================
@@ -1261,7 +1324,8 @@ if st.session_state.search_results:
             </div>""", unsafe_allow_html=True)
             if item.get("excerpt"):
                 st.caption(item["excerpt"][:200] + "...")
-            st.markdown(f"[🔗 查看原文]({item.get('url', '')})")
+            if source_link := public_link(item):
+                st.link_button("🔗 查看原文", source_link, key=f"search_source_{i}", type="tertiary")
         with col_bm:
             bm_ids = [b.get("id") for b in st.session_state.get("bookmarks", [])]
             is_bookmarked = item.get("id") in bm_ids
@@ -1394,7 +1458,10 @@ else:
                     st.caption(f"📖 证据: {evidence[:150]}{'…' if len(evidence) > 150 else ''}")
 
         # 原文溯源
-        st.markdown(f"🔗 原文来源: [{case.get('url', '无链接')}]({case.get('url', '')})")
+        if source_link := public_link(case):
+            st.link_button("🔗 查看原文", source_link, key=f"case_source_{case_idx}", type="tertiary")
+        else:
+            st.caption("无有效原文链接，请核对来源。")
         st.markdown("---")
 
 # ============================================================
@@ -1536,18 +1603,22 @@ else:
     else:
         count = len(bundle["cases"])
         excluded = len(st.session_state.extracted_cases) - count
-        st.caption(f"待审案例包共 {count} 条，已排除 {excluded} 条重复记录或无匹配引文的案例。"
+        st.caption(f"可导出材料共 {count} 条，已排除 {excluded} 条重复记录或无匹配引文的案例。"
                    "只导出标题、来源、结论和匹配引文。请先检查敏感信息，导入知危鉴后仍需人工复核。")
-        for hint in review_hints(bundle):
-            st.warning(hint)
-        st.download_button(
-            label="⬇️ 导出知危鉴待审案例包（JSON）",
-            data=bundle_bytes(bundle),
-            file_name=f"知危鉴_待审案例_{time.strftime('%Y%m%d_%H%M')}.json",
-            mime="application/json",
-            on_click="ignore",
-        )
-        st.caption("下载后，前往[知危鉴](https://zhiweijian-4htwmwawbylnwo4jdnfuvn.streamlit.app/) → 灾害案例库 → 导入与审核。请逐篇核对，文件不会自动发送。")
+        selected_bundle = review_before_export(bundle)
+        if selected_bundle["cases"]:
+            kept = len(selected_bundle["cases"])
+            st.caption(f"本次 JSON 保留 {kept} 条，手动排除 {count - kept} 条。萃取结果和 Markdown 仍保留全部案例。")
+            st.download_button(
+                label="⬇️ 导出知危鉴待审案例包（JSON）",
+                data=bundle_bytes(selected_bundle),
+                file_name=f"知危鉴_待审案例_{time.strftime('%Y%m%d_%H%M')}.json",
+                mime="application/json",
+                on_click="ignore",
+            )
+            st.caption("下载后，前往[知危鉴](https://zhiweijian-4htwmwawbylnwo4jdnfuvn.streamlit.app/) → 灾害案例库 → 导入与审核。请逐篇核对，文件不会自动发送。")
+        else:
+            st.info("已排除全部材料。取消排除至少一条即可下载 JSON，Markdown 仍保留全部案例。")
 
     export_md = export_cases_markdown(
         st.session_state.extracted_cases,
