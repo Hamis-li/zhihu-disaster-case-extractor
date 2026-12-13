@@ -908,15 +908,29 @@ def add_search_history(keyword, count):
 # 缓存装饰器（减少重复调用，适配限额）
 # ============================================================
 
+class _RequestFailed(Exception):
+    """失败时退出缓存函数，允许用户立刻重试。"""
+
+
 @st.cache_data(show_spinner=False, ttl=3600)
 def cached_search(keyword, access_secret, count=10):
-    return zhihu_search(keyword, access_secret, count)
+    results = zhihu_search(keyword, access_secret, count)
+    if st.session_state.last_error:
+        raise _RequestFailed
+    return results  # 正常的空列表也可缓存，节省检索额度。
 
 
 @st.cache_data(show_spinner=False, ttl=3600)
 def cached_extract(text_hash, original_text, access_secret, model, title="", author="", comments=None):
     """仅缓存核对过正文引文的萃取结果。"""
-    return extract_case_info(original_text, access_secret, model, title=title, author=author, comments=comments)
+    result = extract_case_info(original_text, access_secret, model, title=title, author=author, comments=comments)
+    if not result:
+        raise _RequestFailed
+    return result
+
+
+def select_search_keyword(keyword):
+    st.session_state.search_keyword = keyword
 
 
 def replace_case_results(cases):
@@ -1205,25 +1219,32 @@ with col_btn:
 st.markdown("**热门案例快捷检索：**")
 quick_cols = st.columns(4)
 quick_cases = ["城市内涝", "台风", "矿山事故", "地质灾害"]
-quick_clicked = None
 for i, case in enumerate(quick_cases):
     with quick_cols[i]:
-        if st.button(case, key=f"quick_{case}", use_container_width=True):
-            quick_clicked = case
+        if st.button(case, key=f"quick_{case}", use_container_width=True,
+                     on_click=select_search_keyword, args=(case,)):
+            search_btn = True
 
 # 检索触发
-trigger = search_btn or quick_clicked is not None
-if trigger:
-    actual_kw = keyword or quick_clicked or ""
+if search_btn:
+    actual_kw = keyword.strip()
     if not access_secret:
         st.warning("请先在左侧填写 Access Secret")
     elif not actual_kw:
         st.warning("请输入关键词或选择快捷案例")
     else:
         with st.spinner(f"正在检索：{actual_kw}..."):
-            results = cached_search(actual_kw, access_secret, result_count)
-        if results:
+            st.session_state.last_error = ""
+            try:
+                results = cached_search(actual_kw, access_secret, result_count)
+            except _RequestFailed:
+                results = []
+        if results != st.session_state.search_results:
+            # 复选框按行号复用，新列表不能继承之前勾选的文章。
+            for i in range(len(st.session_state.search_results)):
+                st.session_state[f"chk_{i}"] = False
             st.session_state.search_results = results
+        if results:
             add_search_history(actual_kw, len(results))
             st.success(f"找到 {len(results)} 条结果")
         else:
@@ -1292,12 +1313,16 @@ if st.session_state.search_results:
 
                 def do_extract(item, text):
                     text_hash = hashlib.md5(text.encode()).hexdigest()
-                    return item, text, cached_extract(
-                        text_hash, text, access_secret, model_choice,
-                        title=item.get("title", ""),
-                        author=item.get("author", ""),
-                        comments=item.get("comments", []),
-                    )
+                    try:
+                        result = cached_extract(
+                            text_hash, text, access_secret, model_choice,
+                            title=item.get("title", ""),
+                            author=item.get("author", ""),
+                            comments=item.get("comments", []),
+                        )
+                    except _RequestFailed:
+                        result = {}
+                    return item, text, result
 
                 with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
                     futures = {
