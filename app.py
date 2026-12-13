@@ -52,6 +52,7 @@ DIMENSIONS = [
     ("应急处置措施", "🚑"),
     ("经验教训", "📚"),
 ]
+TIMELINE_NODES = ["预警", "发生", "响应", "处置", "复盘"]
 
 # 防幻觉萃取提示词（严格基于原文）
 EXTRACT_PROMPT_TEMPLATE = """你是应急案例信息抽取专家，**只允许使用提供的原文内容，严禁编造任何不存在的事件、时间、数据**。
@@ -64,7 +65,7 @@ EXTRACT_PROMPT_TEMPLATE = """你是应急案例信息抽取专家，**只允许�
 
 规则：
 1. 如果原文没有对应信息，字段内容写：⚠️原文未提及，不需要编造内容。
-2. 每一条提取结论，必须附上原文截取的证据片段。
+2. 每个维度的证据片段必须逐字摘录正文中一段连续的原文，保留标点，不要拼接或改写。
 3. 不要扩写、不要推断原文不存在的信息，不要臆测。
 4. 标题、作者、评论可作为辅助理解上下文，但证据片段只能引用正文原文。
 输出格式（严格JSON）：
@@ -430,6 +431,38 @@ def call_zhihu_agent(messages, access_secret, model=MODEL_FAST):
     return ""
 
 
+def _quote_key(text):
+    """容忍排版空白，保留标点、数字和英文单词之间的分隔。"""
+    text = " ".join(text.split())
+    return re.sub(r"(?<=[\u4e00-\u9fff，。！？、；：]) (?=[\u4e00-\u9fff，。！？、；：])", "", text)
+
+
+def _verify_claim(item, source_key, content_field, quote_field):
+    """只保留能在本次输入正文中定位引文的条目，不把核验失败说成原文未提及。"""
+    unverified = ("⚠️引文未核实", "")
+    if not isinstance(item, dict):
+        return unverified
+    content = item.get(content_field)
+    if not isinstance(content, str) or not content.strip():
+        return unverified
+    content = content.strip()
+    if re.match(r"^(?:⚠️?\s*)?原文未提及", content):
+        return "⚠️原文未提及", ""
+
+    quote = item.get(quote_field)
+    if not isinstance(quote, str) or not re.search(r"[^\W_]", quote):
+        return unverified
+    quote = quote.strip()
+    if _quote_key(quote) in source_key:
+        return content, quote
+    # 模型常在整段摘录外加引号。只去掉成对的外层引号，不忽略正文标点。
+    if quote[0] + quote[-1] in ('""', "''", "“”", "‘’", "「」", "『』"):
+        quote = quote[1:-1].strip()
+        if _quote_key(quote) in source_key:
+            return content, quote
+    return unverified
+
+
 def extract_case_info(original_text, access_secret, model=MODEL_FAST, title="", author="", comments=None):
     """
     案例萃取：调用直答Agent，按四维结构化提取案例信息。
@@ -450,7 +483,8 @@ def extract_case_info(original_text, access_secret, model=MODEL_FAST, title="", 
         context_parts.append(f"【精选评论】{comment_text}")
     context = "\n".join(context_parts)
 
-    full_input = f"{context}\n\n原文：\n{original_text[:6000]}" if context else original_text[:6000]
+    body = original_text[:6000]
+    full_input = f"{context}\n\n原文：\n{body}" if context else body
     # 用占位符替换而非 format()：模板内含 JSON 示例大括号，format 会误解析为占位符
     prompt = EXTRACT_PROMPT_TEMPLATE.replace("__ORIGINAL_TEXT__", full_input)
     messages = [
@@ -458,7 +492,7 @@ def extract_case_info(original_text, access_secret, model=MODEL_FAST, title="", 
         {"role": "user", "content": prompt},
     ]
     raw = call_zhihu_agent(messages, access_secret, model=model)
-    if not raw:
+    if not isinstance(raw, str) or not raw.strip():
         return {}
 
     # 解析JSON（兼容LLM可能包裹```json的情况）
@@ -482,22 +516,25 @@ def extract_case_info(original_text, access_secret, model=MODEL_FAST, title="", 
             if m:
                 result[dim_name] = {"内容": m.group(1), "证据片段": m.group(2)}
 
-    # 计算完整度
+    if not isinstance(result, dict) or not any(name in result for name, _ in DIMENSIONS):
+        return {}
+
+    # 只将核验后的四维结果交给风险分析、复盘和导出，忽略模型自报的统计值。
+    source_key = _quote_key(body)
+    verified = {}
     has_evidence = 0
-    missing = 0
     for dim_name, _ in DIMENSIONS:
-        content = result.get(dim_name, {}).get("内容", "")
-        if "⚠️原文未提及" in content or not content:
-            missing += 1
-        else:
+        content, quote = _verify_claim(result.get(dim_name), source_key, "内容", "证据片段")
+        verified[dim_name] = {"内容": content, "证据片段": quote}
+        if quote:
             has_evidence += 1
-    result["completeness"] = {
+    verified["completeness"] = {
         "total": len(DIMENSIONS),
         "has_evidence": has_evidence,
-        "missing": missing,
+        "missing": len(DIMENSIONS) - has_evidence,
         "percent": f"{int(has_evidence / len(DIMENSIONS) * 100)}%",
     }
-    return result
+    return verified
 
 
 # ============================================================
@@ -514,7 +551,7 @@ def analyze_risks(extracted_cases):
         extract = case.get("extract", {})
         risk = extract.get("风险因素", {})
         content = risk.get("内容", "")
-        if content and "⚠️原文未提及" not in content:
+        if content and risk.get("证据片段"):
             risks.append({
                 "case": title,
                 "risk": content,
@@ -528,12 +565,12 @@ def extract_timeline(case, access_secret, model=MODEL_FAST):
     时间线抽取：调用直答Agent，从案例原文+萃取结果中提取事件演进时间线。
     防幻觉：严格基于原文证据，未提及节点标注⚠️原文未提及。
     """
-    original_text = case.get("original_text", "")
+    body = case.get("original_text", "")[:4000]
     extract = case.get("extract", {})
     title = case.get("title", "")
 
     # 拼接萃取结果作为辅助材料
-    material = f"案例标题: {title}\n\n原文片段:\n{original_text[:4000]}\n\n已萃取四维信息:\n"
+    material = f"案例标题: {title}\n\n原文片段:\n{body}\n\n已萃取四维信息:\n"
     for dim_name, _ in DIMENSIONS:
         d = extract.get(dim_name, {})
         material += f"{dim_name}: {d.get('内容', '')}\n"
@@ -543,7 +580,7 @@ def extract_timeline(case, access_secret, model=MODEL_FAST):
 
 规则：
 1. 如果原文没有对应节点的信息，该节点内容写：⚠️原文未提及，不编造。
-2. 每个节点的"动作"必须有原文证据支持。
+2. 每个节点的"证据"必须逐字摘录原文片段中的一段连续文字，保留标点，不要拼接或改写。
 3. 时间字段如原文未明确，写"原文未明确时间"。
 
 输出格式（严格JSON）：
@@ -563,7 +600,7 @@ def extract_timeline(case, access_secret, model=MODEL_FAST):
         {"role": "user", "content": prompt},
     ]
     raw = call_zhihu_agent(messages, access_secret, model=model)
-    if not raw:
+    if not isinstance(raw, str) or not raw.strip():
         return {}
 
     # 解析JSON
@@ -578,9 +615,22 @@ def extract_timeline(case, access_secret, model=MODEL_FAST):
                 text = text[:-3]
         result = json.loads(text)
     except json.JSONDecodeError:
-        # 解析失败，返回空节点占位
-        result = {node: {"时间": "解析失败", "动作": "—", "证据": "—"} for node in ["预警", "发生", "响应", "处置", "复盘"]}
-    return result
+        return {}
+    if not isinstance(result, dict) or not any(node in result for node in TIMELINE_NODES):
+        return {}
+
+    source_key = _quote_key(body)
+    timeline = {}
+    for node in TIMELINE_NODES:
+        item = result.get(node)
+        action, quote = _verify_claim(item, source_key, "动作", "证据")
+        when = item.get("时间") if quote else None
+        timeline[node] = {
+            "时间": when if isinstance(when, str) and when.strip() else "—",
+            "动作": action,
+            "证据": quote,
+        }
+    return timeline
 
 
 def compare_cases_table(extracted_cases):
@@ -594,13 +644,13 @@ def compare_cases_table(extracted_cases):
         comp = extract.get("completeness", {})
         row = {"案例名称": title[:20]}
         row["完整度"] = comp.get("percent", "—")
-        row["有依据"] = comp.get("has_evidence", 0)
-        row["未提及"] = comp.get("missing", 0)
+        row["引文匹配"] = comp.get("has_evidence", 0)
+        row["缺少有效引文"] = comp.get("missing", 0)
         for dim_name, _ in DIMENSIONS:
             content = extract.get(dim_name, {}).get("内容", "")
             row[dim_name] = content[:60] if content else "—"
         rows.append(row)
-    return pd.DataFrame(rows) if rows else pd.DataFrame(columns=["案例名称", "完整度", "有依据", "未提及"] + [d[0] for d in DIMENSIONS])
+    return pd.DataFrame(rows) if rows else pd.DataFrame(columns=["案例名称", "完整度", "引文匹配", "缺少有效引文"] + [d[0] for d in DIMENSIONS])
 
 
 def summarize_commonality(extracted_cases, access_secret, model=MODEL_FAST):
@@ -827,7 +877,7 @@ def export_cases_markdown(extracted_cases, commonality_summary="", review_report
             evidence = d.get("证据片段", "")
             lines.append(f"\n### {dim_emoji} {dim_name}\n")
             lines.append(f"{content if content else '⚠️原文未提及'}\n")
-            if evidence and "⚠️" not in content:
+            if evidence and content:
                 lines.append(f"\n> 📖 证据片段：{evidence}\n")
 
     if commonality_summary:
@@ -837,7 +887,7 @@ def export_cases_markdown(extracted_cases, commonality_summary="", review_report
         lines.append(f"\n---\n\n## 复盘报告\n\n{review_report}\n")
 
     lines.append("\n---\n")
-    lines.append("\n*本报告由知危鉴自动生成，所有结论严格基于原文证据片段，未提及内容已标注。*\n")
+    lines.append("\n*完整度按四个维度中引文与输入正文匹配的比例计算。引文匹配仅核对文字出处，结论和复盘内容仍需人工复核。*\n")
     return "\n".join(lines)
 
 
@@ -865,7 +915,20 @@ def cached_search(keyword, access_secret, count=10):
 
 @st.cache_data(show_spinner=False, ttl=3600)
 def cached_extract(text_hash, original_text, access_secret, model, title="", author="", comments=None):
+    """仅缓存核对过正文引文的萃取结果。"""
     return extract_case_info(original_text, access_secret, model, title=title, author=author, comments=comments)
+
+
+def replace_case_results(cases):
+    """换一批案例后，旧报告和追问不能再作为新案例的材料或导出内容。"""
+    st.session_state.extracted_cases = cases
+    st.session_state.last_commonality = ""
+    st.session_state.last_report = ""
+    st.session_state.last_card = ""
+    st.session_state.chat_history = []
+    st.session_state.restored_hint = bool(cases)
+    st.session_state.pop("ask_input", None)
+    st.session_state.pop("timeline_case_sel", None)
 
 
 # ============================================================
@@ -1093,9 +1156,7 @@ with st.sidebar:
     if st.session_state.extracted_cases:
         st.markdown("---")
         if st.button("🗑️ 清空萃取结果", use_container_width=True):
-            st.session_state.extracted_cases = []
-            st.session_state.last_commonality = ""
-            st.session_state.last_report = ""
+            replace_case_results([])
             st.rerun()
 
     # 收藏夹
@@ -1176,7 +1237,7 @@ if st.session_state.search_results:
     for i, item in enumerate(st.session_state.search_results):
         col_chk, col_show, col_bm = st.columns([1, 9, 0.8])
         with col_chk:
-            if st.checkbox("", key=f"chk_{i}"):
+            if st.checkbox(f"选择第{i + 1}条结果", key=f"chk_{i}", label_visibility="collapsed"):
                 selected_indices.append(i)
         with col_show:
             auth_level = item.get("authority_level", "")
@@ -1213,7 +1274,6 @@ if st.session_state.search_results:
         if not access_secret:
             st.warning("请先填写 Access Secret")
         else:
-            st.session_state.extracted_cases = []
             items_to_extract = []
             for i in selected_indices:
                 item = st.session_state.search_results[i]
@@ -1224,6 +1284,8 @@ if st.session_state.search_results:
                 items_to_extract.append((item, original_text))
 
             if items_to_extract:
+                # 并发执行但按选择顺序编号，等拿到有效结果后再替换当前批次。
+                pending_cases = [None] * len(items_to_extract)
                 progress = st.progress(0)
                 status_text = st.empty()
                 done_count = 0
@@ -1245,23 +1307,28 @@ if st.session_state.search_results:
                     for future in concurrent.futures.as_completed(futures):
                         item, original_text, extract = future.result()
                         if extract:
-                            st.session_state.extracted_cases.append({
+                            pending_cases[futures[future]] = {
                                 "title": item.get("title", ""),
                                 "url": item.get("url", ""),
                                 "id": item.get("id", ""),
                                 "original_text": original_text,
                                 "extract": extract,
-                            })
+                            }
+                        else:
+                            st.warning(f"「{item.get('title', '')}」未返回可解析的萃取结果，已跳过")
                         done_count += 1
                         progress.progress(done_count / len(items_to_extract))
                         status_text.info(f"已完成 {done_count}/{len(items_to_extract)}：{item.get('title', '')[:30]}")
 
-                if st.session_state.extracted_cases:
-                    st.success(f"✅ 萃取完成，共 {len(st.session_state.extracted_cases)} 个案例")
-                    st.session_state.restored_hint = True
+                new_cases = [case for case in pending_cases if case is not None]
+                if new_cases:
+                    replace_case_results(new_cases)
+                    st.success(f"✅ 萃取完成，共 {len(new_cases)} 个案例")
                     col_c, _, _ = st.columns([1, 3, 1])
                     col_c.image("assets/bell.png", width=72)
                     col_c.caption("应急警钟：案例已就绪，去分析吧！")
+                elif st.session_state.extracted_cases:
+                    st.info("本次未萃取到新案例，已保留上次的结果和报告。")
             else:
                 err = st.session_state.get("last_error", "")
                 st.error(f"萃取失败，请检查 Access Secret 与接口连通性。{('原因: ' + err) if err else ''}")
@@ -1272,7 +1339,7 @@ st.markdown("---")
 # 第二层：案例萃取卡片区
 # ============================================================
 st.markdown('<div style="font-family: \'Helvetica Neue\', \'Microsoft YaHei\', sans-serif; font-size: 1.45rem; font-weight: 800; color: #10B981; margin: 1.4rem 0 0.1rem;">🃏 第二层 · 案例萃取</div>', unsafe_allow_html=True)
-st.caption("从原文提取四维信息，每条结论附原文证据片段，未提及标记⚠️")
+st.caption("完整度按四个维度中引文与输入正文匹配的比例计算。引文匹配只核对出处，结论仍需人工复核。")
 
 if st.session_state.restored_hint and st.session_state.extracted_cases:
     st.info(f"📌 本会话已保留 {len(st.session_state.extracted_cases)} 个萃取结果，可直接进入下方分析层")
@@ -1290,9 +1357,9 @@ else:
         with col_c1:
             st.metric("完整度", completeness.get("percent", "—"))
         with col_c2:
-            st.metric("✅ 有依据", completeness.get("has_evidence", 0))
+            st.metric("✅ 引文匹配", completeness.get("has_evidence", 0))
         with col_c3:
-            st.metric("⚠️ 未提及", completeness.get("missing", 0))
+            st.metric("⚠️ 缺少有效引文", completeness.get("missing", 0))
 
         # 四维卡片（彩色边框区分维度）
         dim_cols = st.columns(4)
@@ -1303,7 +1370,7 @@ else:
                 d = extract.get(dim_name, {})
                 content = d.get("内容", "")
                 evidence = d.get("证据片段", "")
-                is_missing = "⚠️原文未提及" in content or not content
+                is_missing = not evidence or not content
                 status = "⚠️" if is_missing else "✅"
                 border_color = dim_colors[i]
                 st.markdown(f"""<div class="{dim_classes[i]}" style="background:#FFFFFF; border:1px solid #E2E8F0; border-left:4px solid {border_color}; border-radius:8px; padding:12px; min-height:120px;">
@@ -1311,7 +1378,7 @@ else:
                 <div style="color:#334155; font-size:0.88rem; line-height:1.6;">{content if content else '—'}</div>
                 </div>""", unsafe_allow_html=True)
                 if evidence and not is_missing:
-                    st.caption(f"📖 证据: {evidence[:150]}...")
+                    st.caption(f"📖 证据: {evidence[:150]}{'…' if len(evidence) > 150 else ''}")
 
         # 原文溯源
         st.markdown(f"🔗 原文来源: [{case.get('url', '无链接')}]({case.get('url', '')})")
@@ -1335,7 +1402,7 @@ else:
             st.markdown(f"- 风险: {r['risk']}")
             st.caption(f"📖 证据: {r['evidence'][:200]}")
     else:
-        st.info("暂无风险因素（所有案例均标注⚠️原文未提及）")
+        st.info("暂无可匹配正文引文的风险因素")
 
     # 时间线
     st.subheader("⏱️ 事件时间线")
@@ -1347,13 +1414,12 @@ else:
             with st.spinner("正在抽取时间线..."):
                 timeline = extract_timeline(st.session_state.extracted_cases[selected_case_idx], access_secret, model_choice)
             if timeline:
-                timeline_nodes = ["预警", "发生", "响应", "处置", "复盘"]
                 timeline_emojis = ["🟡", "🔴", "🟠", "🟢", "🔵"]
                 timeline_cols = st.columns(5)
-                for i, node in enumerate(timeline_nodes):
+                for i, node in enumerate(TIMELINE_NODES):
                     with timeline_cols[i]:
                         node_data = timeline.get(node, {})
-                        is_missing = "⚠️" in node_data.get("动作", "") or not node_data.get("动作")
+                        is_missing = not node_data.get("证据")
                         status = "⚠️" if is_missing else "✅"
                         css_class = "timeline-node-missing" if is_missing else "timeline-node-done"
                         st.markdown(f"""<div class="timeline-node {css_class}" style="text-align:center;">
@@ -1363,7 +1429,7 @@ else:
                         <div style="color:#334155; font-size:0.82rem; line-height:1.5; text-align:left;">📝 {node_data.get('动作', '—')}</div>
                         </div>""", unsafe_allow_html=True)
                         ev = node_data.get("证据", "")
-                        if ev and "⚠️" not in ev:
+                        if ev:
                             st.caption(f"📖 {ev[:100]}")
                 # 箭头连接线
                 st.markdown("""<div style="text-align:center; color:#CBD5E1; font-size:1.2rem; margin:-4px 0 8px;">→ → → → →</div>""", unsafe_allow_html=True)
@@ -1384,13 +1450,13 @@ else:
         chart_data = pd.DataFrame([
             {
                 "案例": c.get("title", f"案例{i+1}")[:12],
-                "✅ 有依据": c.get("extract", {}).get("completeness", {}).get("has_evidence", 0),
-                "⚠️ 未提及": c.get("extract", {}).get("completeness", {}).get("missing", 0),
+                "✅ 引文匹配": c.get("extract", {}).get("completeness", {}).get("has_evidence", 0),
+                "⚠️ 缺少有效引文": c.get("extract", {}).get("completeness", {}).get("missing", 0),
             }
             for i, c in enumerate(st.session_state.extracted_cases)
         ])
         st.bar_chart(chart_data.set_index("案例"), color=["#10B981", "#F59E0B"], use_container_width=True)
-        st.caption("绿色=有原文依据，黄色=原文未提及，对比多案例的信息覆盖度")
+        st.caption("绿色表示引文匹配，黄色表示原文未提及或引文未核实。")
 
     # 共性汇总
     st.subheader("🔍 共性汇总")

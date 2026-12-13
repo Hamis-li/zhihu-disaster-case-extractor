@@ -1,0 +1,107 @@
+"""Run from the project root with python -m unittest discover -s tests."""
+
+import json
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from streamlit.testing.v1 import AppTest
+
+
+class EvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=15)
+        self.app.session_state["oauth_user"] = {"fullname": "离线测试"}
+        self.post = self.enterContext(patch("requests.post"))
+        self.enterContext(patch("requests.get", side_effect=AssertionError("Unexpected GET")))
+        self.download = self.enterContext(patch("streamlit.download_button"))
+
+    def click_with_response(self, label, result):
+        message = {"content": json.dumps(result, ensure_ascii=False)}
+        self.post.return_value.json.return_value = {"choices": [{"message": message}]}
+        next(b for b in self.app.button if b.label == label).click().run()
+        self.assertFalse(self.app.exception)
+
+    def extract(self, body, result):
+        self.app.session_state["search_results"] = [{
+            "title": "示例标题", "excerpt": body, "comments": ["评论文字"],
+        }]
+        self.app.run()
+        self.app.text_input(key="cfg_secret").input("test-only")
+        self.app.checkbox(key="chk_0").check().run()
+        self.click_with_response("🃏 萃取选中案例", result)
+        return self.app.session_state["extracted_cases"]
+
+    def test_unverified_claims_are_not_counted_highlighted_or_exported(self):
+        cases = self.extract("第一句。", {
+            "事件概况": {"内容": "示例一", "证据片段": "第一句"},
+            "风险因素": {"内容": "示例二", "证据片段": "评论文字"},
+            "应急处置措施": {"内容": "示例三", "证据片段": ""},
+            "经验教训": {"内容": "示例四", "证据片段": "虚构片段"},
+            "completeness": {"percent": "100%"},
+        })
+        self.assertEqual(cases[0]["extract"]["completeness"], {
+            "total": 4, "has_evidence": 1, "missing": 3, "percent": "25%",
+        })
+        report = self.download.call_args.kwargs["data"]
+        self.assertIn("示例一", report)
+        self.assertIn("第一句", report)
+        self.assertIn("引文未核实", report)
+        rendered = "".join(block.value for block in self.app.markdown)
+        for unsupported in ("示例二", "示例三", "示例四", "评论文字", "虚构片段"):
+            self.assertNotIn(unsupported, report + rendered)
+
+    def test_formatting_and_source_boundaries(self):
+        cases = self.extract("正文，\n下一行。10 20".ljust(6000) + "截断部分", {
+            "事件概况": {"内容": "概况", "证据片段": " “正文，下一行。” "},
+            "风险因素": {"内容": "内容", "证据片段": "截断部分"},
+            "应急处置措施": {"内容": "内容", "证据片段": "1020"},
+            "经验教训": {"内容": "⚠️ 原文未提及", "证据片段": "正文"},
+        })
+        result = cases[0]["extract"]
+        self.assertEqual(result["事件概况"]["证据片段"], "正文，下一行。")
+        self.assertEqual(result["经验教训"]["内容"], "⚠️原文未提及")
+        self.assertEqual(result["completeness"]["percent"], "25%")
+
+    def test_invalid_fields_cannot_resurrect_old_report_or_conversation(self):
+        self.app.session_state["last_report"] = "旧报告"
+        self.app.session_state["last_commonality"] = "旧分析"
+        self.app.session_state["chat_history"] = [{"question": "旧问题", "answer": "旧回答"}]
+        cases = self.extract("正文。", {
+            "事件概况": None, "风险因素": [],
+            "应急处置措施": {"内容": "内容", "证据片段": ["正文"]},
+            "经验教训": {"内容": "内容", "证据片段": "。"},
+        })
+        self.assertEqual(cases[0]["extract"]["completeness"]["percent"], "0%")
+        self.assertEqual(self.app.session_state["chat_history"], [])
+        self.assertNotIn("旧", self.download.call_args.kwargs["data"])
+
+    def test_non_object_response_is_skipped(self):
+        self.assertFalse(self.extract("无效返回", [None]))
+        self.download.assert_not_called()
+        self.assertTrue(any("已跳过" in w.value for w in self.app.warning))
+
+    def test_failed_replacement_keeps_the_previous_batch(self):
+        previous = self.extract("原有正文", {
+            "事件概况": {"内容": "原有案例", "证据片段": "原有正文"},
+        })
+        self.app.session_state["last_report"] = "原有报告"
+        self.app.session_state["search_results"] = [{"title": "新案例", "excerpt": "新正文"}]
+        self.click_with_response("🃏 萃取选中案例", None)
+        self.assertEqual(self.app.session_state["extracted_cases"], previous)
+        self.assertIn("原有报告", self.download.call_args.kwargs["data"])
+        self.assertTrue(any("已保留上次" in m.value for m in self.app.info))
+
+    def test_timeline_uses_its_own_input_slice(self):
+        self.extract("首段".ljust(4000) + "后半段", {
+            "事件概况": {"内容": "后半段", "证据片段": "后半段"},
+        })
+        self.click_with_response("生成时间线", {
+            "预警": {"动作": "匹配动作", "证据": "首段"},
+            "发生": {"动作": "无效动作", "时间": "无效时间", "证据": "后半段"},
+            "响应": "异常节点",
+        })
+        rendered = "".join(block.value for block in self.app.markdown)
+        self.assertIn("匹配动作", rendered)
+        self.assertNotIn("无效动作", rendered)
+        self.assertNotIn("无效时间", rendered)
