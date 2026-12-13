@@ -1,0 +1,17 @@
+{
+  "schema": "zhiweijian.receipt.v1",
+  "entries": [
+    {
+      "material_id": "6a2725173a668b7831d9399d659ae86a00ec07e441384120c126980be20ee590",
+      "state": "linked"
+    },
+    {
+      "material_id": "d7f89c043fb7e7054d9dd584eda3db7e62bef9c2bbae6a22187e3bcd3c8e199d",
+      "state": "pending"
+    },
+    {
+      "material_id": "9378683cb859af499d440ff331d79f529da3a20cc76b5bd2665e5b4117565f0f",
+      "state": "linked"
+    }
+  ]
+}

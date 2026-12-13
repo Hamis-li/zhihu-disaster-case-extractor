@@ -7,8 +7,11 @@ from contextlib import chdir
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from streamlit.testing.v1 import AppTest
+
+from case_receipt import SCHEMA, material_id
 
 
 class EvidenceTests(unittest.TestCase):
@@ -65,10 +68,52 @@ class EvidenceTests(unittest.TestCase):
                     self.app.run()
                     self.assertFalse(self.app.exception)
                     self.assertFalse(self.app.text_input)
+                    self.assertFalse(self.app.file_uploader)
                     self.assertFalse(any(b.label in ("测试API", "查询剩余额度", "检索")
                                          for b in self.app.button))
         self.get.assert_not_called()
         self.post.assert_not_called()
+
+    def test_login_buttons_share_authorization_flow_without_exposing_parameters(self):
+        self.app.session_state["oauth_user"] = None
+        env = {"ZHIHU_OAUTH_APP_ID": "test-app", "ZHIHU_OAUTH_APP_KEY": "test-private",
+               "ZHIHU_OAUTH_REDIRECT_URI": "https://example.org/callback"}
+        with patch.dict(os.environ, env), patch("streamlit.link_button") as link:
+            self.app.run()
+            link.assert_not_called()
+            previous = ""
+            for key in ("oauth_login_main", "oauth_login"):
+                link.reset_mock()
+                self.app.button(key=key).click().run()
+                self.assertFalse(self.app.exception)
+                self.assertEqual(link.call_count, 1)
+                dest = urlsplit(link.call_args.args[1])
+                query = parse_qs(dest.query)
+                state = self.app.session_state["oauth_state"]
+                self.assertTrue(state and state != previous)
+                previous = state
+                self.assertEqual(dest.hostname, "openapi.zhihu.com")
+                self.assertEqual(set(query), {"redirect_uri", "app_id", "response_type", "state"})
+                self.assertTrue(query["state"] == [state] and query["response_type"] == ["code"])
+                rendered = "".join(m.value for m in [*self.app.markdown, *self.app.caption])
+                self.assertFalse(any(v in rendered for v in (*env.values(), state)))
+                self.assertFalse(self.app.file_uploader)
+                self.assertFalse(self.app.text_input)
+        self.get.assert_not_called()
+        self.post.assert_not_called()
+
+    def test_failed_login_does_not_echo_callback_data(self):
+        self.app.session_state["oauth_user"] = None
+        self.app.query_params["code"] = "synthetic-code"
+        self.post.return_value.json.return_value = {"message": "callback?code=synthetic-code"}
+        with patch.dict(os.environ, {"ZHIHU_OAUTH_APP_ID": "demo", "ZHIHU_OAUTH_APP_KEY": "demo"}):
+            self.app.run()
+        self.assertFalse(self.app.exception)
+        self.assertTrue(any("登录失败" in m.value for m in self.app.warning))
+        self.assertFalse(any("synthetic-code" in m.value for m in self.app.warning))
+        self.assertFalse(self.app.file_uploader)
+        self.assertFalse(self.app.session_state["oauth_user"])
+        self.get.assert_not_called()
 
     def test_logout_clears_personal_data_before_another_login(self):
         self.extract("登录测试正文", {"事件概况": {"内容": "案例", "证据片段": "登录测试正文"}})
@@ -197,6 +242,65 @@ class EvidenceTests(unittest.TestCase):
         self.extract("新批次模拟材料", {"事件概况": {"内容": "新批次", "证据片段": "模拟材料"}})
         self.assertEqual(self.app.multiselect(key="bundle_omit").value, [])
         self.assertEqual(len(json.loads(downloads()["application/json"])["cases"]), 1)
+
+    def test_receipt_filters_only_explicit_downloads_and_resets_on_changes(self):
+        fixtures = Path(__file__).resolve().parents[1] / "examples" / "receipt"
+        pack = json.loads((fixtures / "cases.json").read_bytes())
+        raw = (fixtures / "receipt.json").read_bytes()
+        cases = [{
+            "title": row["title"], "id": row["source_id"], "url": row["source_url"],
+            "original_text": "\n".join(e["quote"] for e in row["evidence"]),
+            "extract": {e["dimension"]: {"内容": e["claim"], "证据片段": e["quote"]}
+                        for e in row["evidence"]},
+        } for row in pack["cases"]]
+
+        def exported(widget, expected):
+            self.download.reset_mock()
+            widget.run()
+            self.assertFalse(self.app.exception)
+            files = {c.kwargs["mime"]: c.kwargs["data"] for c in self.download.call_args_list}
+            for row in pack["cases"]:
+                self.assertIn(row["title"], files["text/markdown"])
+            if expected:
+                self.assertEqual(json.loads(files["application/json"]), {
+                    "schema": pack["schema"], "cases": [pack["cases"][n-1] for n in expected]})
+            else:
+                self.assertNotIn("application/json", files)
+
+        def upload(content):
+            return self.app.file_uploader[0].set_value(("receipt.json", content, "application/json"))
+
+        self.app.session_state["extracted_cases"] = cases
+        exported(self.app, [1, 2, 3])
+        exported(upload(raw), [1, 2, 3])
+        self.assertTrue(any("已关联 1 条" in m.value and "无记录 1 条" in m.value and
+                            "多余 1 条" in m.value and "待审 1 条" in m.value for m in self.app.markdown))
+        self.assertEqual(self.app.dataframe[-1].value["回执状态"].tolist(), ["已关联", "待审", "无记录"])
+        self.assertFalse(self.app.checkbox[0].value)
+        exported(self.app.checkbox[0].check(), [2, 3])
+        exported(self.app.multiselect(key="bundle_omit").select(2), [1, 3])
+        self.assertEqual(self.app.dataframe[-1].value["原序号"].tolist(), [1, 3])
+        self.assertFalse(self.app.checkbox[0].value)
+        exported(self.app.checkbox[0].check(), [3])
+        all_linked = json.dumps({"schema": SCHEMA, "entries": [
+            {"material_id": material_id(row), "state": "linked"} for row in pack["cases"]]}).encode()
+        exported(upload(all_linked), [1, 3])
+        self.assertFalse(self.app.checkbox[0].value)
+        exported(self.app.checkbox[0].check(), [])
+        exported(upload(b"{}"), [1, 3])
+        self.assertFalse(self.app.checkbox)
+        self.assertTrue(any("不按回执排除" in msg.value for msg in self.app.warning))
+        exported(upload(raw), [1, 3])
+        exported(self.app.checkbox[0].check(), [3])
+        exported(self.app.file_uploader[0].set_value(None), [1, 3])
+        self.assertEqual(self.app.session_state["extracted_cases"], cases)
+        self.get.assert_not_called()
+        self.post.assert_not_called()
+        exported(upload(raw), [1, 3])
+        exported(self.app.checkbox[0].check(), [3])
+        self.extract("另一批", {"事件概况": {"内容": "换批", "证据片段": "另一批"}})
+        self.assertIsNone(self.app.file_uploader[0].value)
+        self.assertFalse(any(c.key.startswith("receipt_only") for c in self.app.checkbox))
 
     def test_formatting_and_source_boundaries(self):
         cases = self.extract("正文，\n下一行。10 20".ljust(6000) + "截断部分", {

@@ -1,0 +1,46 @@
+{
+  "schema": "zhiweijian.cases.v1",
+  "cases": [
+    {
+      "title": "【虚构练习】青禾社区 · 暴雨演练 🌧️",
+      "source_id": "DEMO-01",
+      "source_url": "",
+      "evidence": [
+        {
+          "dimension": "事件概况",
+          "claim": "青禾社区进行暴雨演练",
+          "quote": "2025年6月1日，青禾社区举行了暴雨演练。"
+        },
+        {
+          "dimension": "经验教训",
+          "claim": "需统一记录时间的格式",
+          "quote": "复盘时发现：\n表一使用“上午九时”，表二使用\"09:00\"。"
+        }
+      ]
+    },
+    {
+      "title": "【虚构练习】青禾社区 · 演练反馈",
+      "source_id": "DEMO-02",
+      "source_url": "",
+      "evidence": [
+        {
+          "dimension": "风险因素",
+          "claim": "两份记录使用了不同的集合点名称",
+          "quote": "两份模拟记录把同一处集合点分别写成了南门和南侧大门。"
+        }
+      ]
+    },
+    {
+      "title": "【虚构练习】青禾社区 · 修订记录",
+      "source_id": "DEMO-03",
+      "source_url": "",
+      "evidence": [
+        {
+          "dimension": "应急处置措施",
+          "claim": "演练组更新了表格",
+          "quote": "演练结束后，工作组修订了两份模拟登记表。"
+        }
+      ]
+    }
+  ]
+}
