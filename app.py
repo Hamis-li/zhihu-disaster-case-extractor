@@ -3,6 +3,7 @@ import re
 import time
 import json
 import hashlib
+from pathlib import Path
 import streamlit as st
 import requests
 import pandas as pd
@@ -20,6 +21,7 @@ import concurrent.futures
 
 
 # ===== 知乎开放接口常量（按官方开发者文档 2026-07-16 核验） =====
+BELL_IMAGE = str(Path(__file__).resolve().parent / "assets" / "bell.png")
 ZHIHU_API_BASE = "https://developer.zhihu.com"
 ZHIHU_SEARCH_PATH = "/api/v1/content/zhihu_search"
 ZHIHU_AGENT_PATH = "/v1/chat/completions"
@@ -826,6 +828,25 @@ def ask_followup(question, extracted_cases, access_secret, model=MODEL_FAST, his
 # 额度查询（官方 /api/v1/quota，查询本身不消耗业务额度）
 # ============================================================
 
+def quota_table(records):
+    """按字段名对齐额度，兼容大小写和下划线，未知结构返回 None。"""
+    if not isinstance(records, list):
+        return None
+    columns = {"apiid": "APIID", "apiname": "名称", "totalquota": "总额度",
+               "totalused": "已用", "remainingquota": "剩余"}
+    rows = []
+    for record in records:
+        if not isinstance(record, dict):
+            return None
+        row = {key.lower().replace("_", ""): value for key, value in record.items()}
+        if not any(row.get(key) not in (None, "") for key in columns):
+            return None
+        if any(isinstance(row.get(key), (dict, list)) for key in columns):
+            return None
+        rows.append(row)
+    return pd.DataFrame(rows, columns=list(columns)).rename(columns=columns)
+
+
 def get_quota(access_secret):
     """
     查询当前 Access Secret 所属账号的当日开放 API 额度。
@@ -840,7 +861,7 @@ def get_quota(access_secret):
         resp = requests.get(url, headers=build_headers(access_secret), timeout=15)
         data = resp.json()
         if data.get("Code") == 0:
-            return data.get("Data", []) or []
+            return data.get("Data", [])
         else:
             code = data.get("Code")
             record_error(f"额度查询错误 Code {code}: {ERROR_MAP.get(code, data.get('Message', '未知'))}")
@@ -1056,11 +1077,9 @@ if "bookmarks" not in st.session_state:
 if "restored_hint" not in st.session_state:
     st.session_state.restored_hint = False
 
-# ===== 侧边栏：Access Secret 配置与API测试 =====
-# 部署环境（Streamlit secrets / 环境变量）已预置密钥时，评委可直接使用，无需输入
-_deploy_secret = env_secret()
+# ===== 侧边栏：登录与配置 =====
 with st.sidebar:
-    st.image("assets/bell.png", width=96)
+    st.image(BELL_IMAGE, width=96)
     st.caption("知危鉴 · 🔔 应急警钟陪你萃取案例知识")
 
     # ===== 知乎账号登录（OAuth，人气奖参考：接入知乎登录的用户数） =====
@@ -1076,7 +1095,8 @@ with st.sidebar:
             st.image(avatar, width=48)
         st.caption("感谢登录支持！人气奖以接入知乎登录的用户数为重要参考")
         if st.button("🚪 退出登录", key="oauth_logout"):
-            st.session_state.oauth_user = None
+            # 同一浏览器窗口可能切换用户，清除本会话的凭据、案例、报告和历史记录。
+            st.session_state.clear()
             st.rerun()
     elif oauth_app_id and oauth_app_key:
         # 未登录但有配置：显示登录按钮
@@ -1094,12 +1114,26 @@ with st.sidebar:
             st.caption(f"App ID: {'✅ 已配置' if oauth_app_id else '❌ 未配置'}")
             st.caption(f"App Key: {'✅ 已配置' if oauth_app_key else '❌ 未配置'}")
             st.caption(f"回调地址: {oauth_redirect}")
-            st.caption("OAuth 是人气奖加分项，不影响主功能使用")
-            st.caption("凭证获取：赛事答疑群追问小助理 或 邮件 openplatform@zhihu.com")
     if oauth_error:
         st.warning(oauth_error)
     st.markdown("---")
 
+st.markdown("---")
+
+# 未登录时显示登录引导页面，不展示任何功能
+if not oauth_user:
+    if not (oauth_app_id and oauth_app_key):
+        st.warning("当前站点尚未配置知乎登录。请联系部署者配置 App ID 和 App Key，完成后刷新页面。")
+        st.stop()
+    st.markdown("""<div style="background: linear-gradient(135deg, #F0F4FF, #FAF5FF); border: 2px solid #0066FF; border-radius: 14px; padding: 28px 30px; margin: 10px 0 20px;">
+    <div style="font-weight: 800; color: #0066FF; font-size: 1.3rem;">🔒 登录知乎账号后开启使用</div>
+    <div style="color: #334155; font-size: 0.92rem; margin-top: 8px; line-height: 1.8;">知危鉴提供完整的四层应急案例萃取链路：<br>🔍 智能检索 → 🃏 案例萃取 → 📊 案例分析 → 🧠 AI综合复盘<br>登录后即可使用全部功能，包括多案例并发萃取、时间线、横向对比、复盘报告导出、多轮追问。</div>
+    <div style="color: #64748B; font-size: 0.85rem; margin-top: 10px;">👉 请在左侧栏点击「🔑 登录知乎账号」完成授权</div>
+    </div>""", unsafe_allow_html=True)
+    st.stop()
+
+with st.sidebar:
+    _deploy_secret = env_secret()
     st.header("⚙️ 配置")
     if _deploy_secret:
         st.caption("✅ 已从部署环境加载密钥，可直接使用；如需覆盖可输入")
@@ -1133,13 +1167,13 @@ with st.sidebar:
             st.warning("请先填写 Access Secret")
         else:
             with st.spinner("测试中..."):
+                st.session_state.last_error = ""
                 results = zhihu_search("地震应急", access_secret)
-            if results:
+            if st.session_state.last_error:
+                st.error(f"❌ 失败: {st.session_state.last_error}")
+            else:
                 st.success(f"✅ 连通正常，返回 {len(results)} 条")
                 st.json(results[:2])
-            else:
-                err = st.session_state.get("last_error", "未知错误")
-                st.error(f"❌ 失败: {err}")
 
     st.markdown("---")
     st.subheader("📊 今日额度")
@@ -1148,14 +1182,18 @@ with st.sidebar:
             st.warning("请先填写 Access Secret")
         else:
             with st.spinner("查询中..."):
+                st.session_state.last_error = ""
                 quota_list = get_quota(access_secret)
-            if quota_list:
-                quota_df = pd.DataFrame(quota_list)
-                quota_df.columns = ["APIID", "名称", "总额度", "已用", "剩余"]
-                st.dataframe(quota_df, use_container_width=True, hide_index=True)
+            if st.session_state.last_error:
+                st.error(f"查询失败: {st.session_state.last_error}")
+            elif quota_list == []:
+                st.info("暂无额度记录")
             else:
-                err = st.session_state.get("last_error", "未知错误")
-                st.error(f"查询失败: {err}")
+                quota_df = quota_table(quota_list)
+                if quota_df is None:
+                    st.warning("无法识别额度记录格式，请稍后重试。")
+                else:
+                    st.dataframe(quota_df, hide_index=True, placeholder="—")
     st.caption("默认每个能力每自然日 100 次，注意节约")
     st.write(f"已萃取案例数: {len(st.session_state.extracted_cases)}")
 
@@ -1182,20 +1220,6 @@ with st.sidebar:
             if st.button("❌", key=f"del_bm_{i}", help="取消收藏"):
                 st.session_state.bookmarks.pop(i)
                 st.rerun()
-
-st.markdown("---")
-
-# 登录状态变量（用于分层门控）
-_is_logged_in = bool(st.session_state.get("oauth_user"))
-
-# 未登录时显示登录引导页面，不展示任何功能
-if not _is_logged_in:
-    st.markdown("""<div style="background: linear-gradient(135deg, #F0F4FF, #FAF5FF); border: 2px solid #0066FF; border-radius: 14px; padding: 28px 30px; margin: 10px 0 20px;">
-    <div style="font-weight: 800; color: #0066FF; font-size: 1.3rem;">🔒 登录知乎账号后开启使用</div>
-    <div style="color: #334155; font-size: 0.92rem; margin-top: 8px; line-height: 1.8;">知危鉴提供完整的四层应急案例萃取链路：<br>🔍 智能检索 → 🃏 案例萃取 → 📊 案例分析 → 🧠 AI综合复盘<br>登录后即可使用全部功能，包括多案例并发萃取、时间线、横向对比、复盘报告导出、多轮追问。</div>
-    <div style="color: #64748B; font-size: 0.85rem; margin-top: 10px;">👉 请在左侧栏点击「🔑 登录知乎账号」完成授权</div>
-    </div>""", unsafe_allow_html=True)
-    st.stop()
 
 # ============================================================
 # 第一层：智能检索区
@@ -1350,7 +1374,7 @@ if st.session_state.search_results:
                     replace_case_results(new_cases)
                     st.success(f"✅ 萃取完成，共 {len(new_cases)} 个案例")
                     col_c, _, _ = st.columns([1, 3, 1])
-                    col_c.image("assets/bell.png", width=72)
+                    col_c.image(BELL_IMAGE, width=72)
                     col_c.caption("应急警钟：案例已就绪，去分析吧！")
                 elif st.session_state.extracted_cases:
                     st.info("本次未萃取到新案例，已保留上次的结果和报告。")
@@ -1467,7 +1491,7 @@ else:
     # 多案例对比表格
     st.subheader("📋 多案例横向对比")
     df = compare_cases_table(st.session_state.extracted_cases)
-    st.dataframe(df, use_container_width=True, hide_index=True)
+    st.dataframe(df, hide_index=True)
 
     # 完整度对比图
     if len(st.session_state.extracted_cases) > 1:

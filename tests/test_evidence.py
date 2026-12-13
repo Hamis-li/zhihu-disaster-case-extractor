@@ -1,8 +1,11 @@
 """Run from the project root with python -m unittest discover -s tests."""
 
 import json
+import os
 import unittest
+from contextlib import chdir
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
@@ -10,6 +13,10 @@ from streamlit.testing.v1 import AppTest
 
 class EvidenceTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("streamlit.secrets", {}))
+        self.enterContext(patch.dict(os.environ, {
+            "ZHIHU_ACCESS_SECRET": "", "ZHIHU_OAUTH_APP_ID": "", "ZHIHU_OAUTH_APP_KEY": "",
+        }))
         self.app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=15)
         self.app.session_state["oauth_user"] = {"fullname": "离线测试"}
         self.post = self.enterContext(patch("requests.post"))
@@ -34,6 +41,85 @@ class EvidenceTests(unittest.TestCase):
         self.app.checkbox(key="chk_0").check().run()
         self.click_with_response("🃏 萃取选中案例", result)
         return self.app.session_state["extracted_cases"]
+
+    def test_first_visit_from_another_directory(self):
+        self.app.session_state["oauth_user"] = None
+        with TemporaryDirectory() as folder, chdir(folder):
+            self.app.run()
+            self.assertFalse(self.app.exception)
+            self.assertTrue(any("尚未配置" in m.value for m in self.app.warning))
+            self.assertFalse(any("点击「🔑 登录知乎账号」" in m.value for m in self.app.markdown))
+            with patch.dict(os.environ, {"ZHIHU_OAUTH_APP_ID": "demo", "ZHIHU_OAUTH_APP_KEY": "demo"}):
+                self.app.run()
+                self.assertFalse(self.app.exception)
+                self.assertTrue(any(b.key == "oauth_login" for b in self.app.button))
+                self.assertFalse(any(b.label == "检索" for b in self.app.button))
+        self.get.assert_not_called()
+        self.post.assert_not_called()
+
+    def test_api_controls_require_login_even_with_deployment_secret(self):
+        self.app.session_state["oauth_user"] = None
+        with patch.dict(os.environ, {"ZHIHU_ACCESS_SECRET": "test-only"}):
+            for cred in ("", "demo"):
+                with patch.dict(os.environ, {"ZHIHU_OAUTH_APP_ID": cred, "ZHIHU_OAUTH_APP_KEY": cred}):
+                    self.app.run()
+                    self.assertFalse(self.app.exception)
+                    self.assertFalse(self.app.text_input)
+                    self.assertFalse(any(b.label in ("测试API", "查询剩余额度", "检索")
+                                         for b in self.app.button))
+        self.get.assert_not_called()
+        self.post.assert_not_called()
+
+    def test_logout_clears_personal_data_before_another_login(self):
+        self.extract("登录测试正文", {"事件概况": {"内容": "案例", "证据片段": "登录测试正文"}})
+        self.app.session_state["last_report"] = "旧报告"
+        self.app.session_state["bookmarks"] = [{"title": "旧收藏"}]
+        self.app.session_state["chat_history"] = [{"question": "旧问题", "answer": "旧回答"}]
+        self.click("🚪 退出登录")
+        self.app.run()
+        self.assertNotIn("cfg_secret", self.app.session_state)
+        for key in ("oauth_user", "bookmarks", "chat_history", "last_report", "search_results",
+                    "extracted_cases"):
+            self.assertFalse(self.app.session_state[key], key)
+        self.app.session_state["oauth_user"] = {"fullname": "新用户"}
+        self.download.reset_mock()
+        self.app.run()
+        self.assertFalse(self.app.exception)
+        self.assertEqual(self.app.text_input(key="cfg_secret").value, "")
+        self.download.assert_not_called()
+
+    def test_quota_follows_field_names_and_handles_empty_success(self):
+        self.app.run()
+        self.app.text_input(key="cfg_secret").input("test-only")
+        self.get.side_effect = None
+        self.get.return_value.json.return_value = {"Code": 0, "Data": [{
+            "RemainingQuota": 93, "APIName": "搜索", "APIID": 1, "TotalQuota": 100,
+            "TotalUsed": 7, "ExtraField": "无关字段",
+        }]}
+        self.click("查询剩余额度")
+        self.assertEqual(self.app.dataframe[0].value.iloc[0].tolist(), [1, "搜索", 100, 7, 93])
+        self.app.session_state["last_error"] = "此前连接失败"
+        self.get.return_value.json.return_value = {"Code": 0, "Data": []}
+        self.click("查询剩余额度")
+        self.assertFalse(self.app.error)
+        self.assertTrue(any("暂无额度" in m.value for m in self.app.info))
+
+    def test_quota_recognizes_field_variants_and_warns_on_unknown_rows(self):
+        self.app.run()
+        self.app.text_input(key="cfg_secret").input("test-only")
+        self.get.side_effect = None
+        self.get.return_value.json.return_value = {"Code": 0, "Data": [
+            {"ApiID": 1, "ApiName": "检索", "remaining_quota": 0},
+        ]}
+        self.click("查询剩余额度")
+        row = self.app.dataframe[0].value.iloc[0]
+        self.assertEqual((row["APIID"], row["名称"], row["剩余"]), (1, "检索", 0))
+        self.assertTrue(row[["总额度", "已用"]].isna().all())
+        for malformed in ([{"Unexpected": 1}], [{"APIID": 1}, {}], [{"TotalUsed": []}], {}):
+            self.get.return_value.json.return_value = {"Code": 0, "Data": malformed}
+            self.click("查询剩余额度")
+            self.assertFalse(self.app.dataframe)
+            self.assertTrue(any("无法识别" in m.value for m in self.app.warning))
 
     def test_unverified_claims_are_not_counted_highlighted_or_exported(self):
         cases = self.extract("第一句。", {
