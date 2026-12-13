@@ -152,6 +152,52 @@ class EvidenceTests(unittest.TestCase):
         self.assertFalse(self.app.exception)
         self.assertEqual([c.kwargs["mime"] for c in self.download.call_args_list], ["text/markdown"])
 
+    def test_review_and_manual_omission_only_affect_json_for_this_batch(self):
+        cases = []
+        for i, text in enumerate(("2025年6月1日，青禾社区暴雨，救援人员疏散群众120人。",
+                                  "2025-06-01 青禾社区强降雨，救援人员撤离居民120人。"), 1):
+            cases.append({
+                "title": f"演示材料{i}", "id": str(i), "original_text": text,
+                "url": f"https://zhuanlan.zhihu.com/p/{i}?token=secret",
+                "extract": {"事件概况": {"内容": "模拟案例", "证据片段": text}},
+            })
+
+        def downloads():
+            return {c.kwargs["mime"]: c.kwargs["data"] for c in self.download.call_args_list}
+
+        self.app.session_state["extracted_cases"] = cases
+        self.app.run()
+        self.assertFalse(self.app.exception)
+        self.assertTrue(any("引文近重复 1 对" in c.value for c in self.app.caption))
+        self.assertTrue(any("共同线索" in c.value for c in self.app.info))
+        self.assertNotIn("secret", "".join(c.value for c in self.app.text))
+        bundle = json.loads(downloads()["application/json"])
+        self.assertEqual(len(bundle["cases"]), 2)
+        self.app.selectbox(key="bundle_review").select((2,)).run()
+        self.assertFalse(self.app.exception)
+        self.assertTrue(any(c.value == "演示材料2" for c in self.app.text))
+        self.assertFalse(any(c.value == "演示材料1" for c in self.app.text))
+
+        self.download.reset_mock()
+        self.app.multiselect(key="bundle_omit").select(2).run()
+        self.assertFalse(self.app.exception)
+        filtered = json.loads(downloads()["application/json"])
+        self.assertEqual(filtered, {"schema": bundle["schema"], "cases": bundle["cases"][:1]})
+        self.assertIn("演示材料2", downloads()["text/markdown"])
+        self.assertIn("https://zhuanlan.zhihu.com/p/2", downloads()["text/markdown"])
+        self.assertNotIn("secret", downloads()["text/markdown"])
+        self.assertEqual(self.app.session_state["extracted_cases"], cases)
+        self.download.reset_mock()
+        self.app.multiselect(key="bundle_omit").select(1).run()
+        self.assertFalse(self.app.exception)
+        self.assertEqual(set(downloads()), {"text/markdown"})
+        self.post.assert_not_called()
+        self.get.assert_not_called()
+
+        self.extract("新批次模拟材料", {"事件概况": {"内容": "新批次", "证据片段": "模拟材料"}})
+        self.assertEqual(self.app.multiselect(key="bundle_omit").value, [])
+        self.assertEqual(len(json.loads(downloads()["application/json"])["cases"]), 1)
+
     def test_formatting_and_source_boundaries(self):
         cases = self.extract("正文，\n下一行。10 20".ljust(6000) + "截断部分", {
             "事件概况": {"内容": "概况", "证据片段": " “正文，下一行。” "},
