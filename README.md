@@ -1,43 +1,33 @@
-# 知危鉴 · 灾害应急案例 AI 萃取助手
+# 知危鉴 · 灾害案例资料整理
 
-> **让每一条应急经验都有据可查。**
->
-> 把知乎上海量的灾害应急讨论，一键萃取成可复盘、可教学、可决策的应急案例知识卡片。
->
-> 知乎黑客松 2026 校园新锐季 · **知识炼金场**赛道参赛作品 ｜ 团队：**应急有我**
+[会宁地震](https://zhihu-disaster-case-extractor-kqojwnlr7fdrzhesgew7ma.streamlit.app/?mode=reports&event=huining) · [郑州暴雨](https://zhihu-disaster-case-extractor-kqojwnlr7fdrzhesgew7ma.streamlit.app/?mode=reports&event=zhengzhou) · [进入应用首页](https://zhihu-disaster-case-extractor-kqojwnlr7fdrzhesgew7ma.streamlit.app/) · [打开知危鉴](https://zhiweijian-4htwmwawbylnwo4jdnfuvn.streamlit.app/)
 
----
+公开报道、现场图片和调查结论往往分散在不同页面。这里可以把短摘录与原始出处一起整理，交给知危鉴人工核对。公开资料模式无需知乎账号、密钥或模型。知乎检索和 AI 萃取单独授权。
 
-## 🏆 参赛快照（封存于 2026-09-20）
+![会宁现场报道与部门进展对读](docs/reports-demo.png)
 
-| 项目 | 链接 / 数据 |
-|---|---|
-| 🚀 在线 Demo | https://zhihu-disaster-case-extractor-kqojwnlr7fdrzhesgew7ma.streamlit.app |
-| 🏆 赛事项目页 | https://www.zhihu.com/hackathon/project/90033 |
-| 🎬 演示视频 | https://www.bilibili.com/video/BV1KAe56TEt2/ |
-| 📝 知乎投稿 | https://zhuanlan.zhihu.com/p/2082410743996195009 |
-| 🐙 GitHub | https://github.com/Hamis-li/zhihu-disaster-case-extractor |
-| 📊 最终热度 | 200 |
-| ⭐ 评审得分 | 5.53 |
+## 会宁地震的两条记录
 
----
+从首页选择 **查看会宁地震报道**。左边是[新华网现场图集](https://www.news.cn/politics/20261215/2212cf89a2fe44ca956d9df29a98130b/c.html)，右边是[应急管理部救援进展](https://www.mem.gov.cn/xw/yjglbgzdt/202612/t20261215_742858.shtml)。前者可核对安置点的现场情况，后者需注意统计截止时间和参与队伍的范围。示例按发布时点保存，后续变化请到原站查看并自行补充。
 
-## 产品介绍
+未编辑时可直接切换两组示例。添加、修改或移除任意材料后，系统保留当前材料并隐藏切换入口。需要重新选择时请先下载文件，再清空本次材料。
 
-「知危鉴」是一款面向应急管理领域的知识生产工具。它基于知乎开放平台**搜索 API** 与**直答 Agent API**，构建了「智能检索 → 案例萃取 → 案例分析 → AI 综合复盘」四层完整产品链路：
+## 用郑州“7·20”暴雨试一次
 
-1. **智能检索**：输入关键词或一键点击热门案例（城市内涝、台风、矿山事故、地质灾害等），精准检索高价值灾害应急内容；
-2. **案例萃取**：AI 从原文中提取「事件概况 / 风险因素 / 应急处置措施 / 经验教训」四个维度，**每条结论强制附原文证据片段**；
-3. **案例分析**：对多案例进行风险高亮、时间线还原、横向对比与共性汇总，快速发现处置短板与规律；
-4. **AI 综合复盘**：一键生成结构化复盘报告，支持追问式深度分析，并可导出 Markdown，把零散信息转化为可复用的应急知识资产。
+1. 首页选择 **体验郑州暴雨示例**。左边是[新华网郑州东站现场图文](https://www.news.cn/photo/2021-07/21/c_1127676227.htm)，右边是[应急管理部发布的调查报告消息](https://www.mem.gov.cn/xw/bndt/202201/t20220121_407106.shtml)。点击原文可到发布方核对照片、图注与报道背景。
+2. 对照两条材料的**事发日期**与**发布时间**。左边照片摄于 2021 年 7 月 20 日，图集次日发布。右边的调查消息于 2022 年 1 月 21 日发布。现场观察与后续调查结论可以同时留存。
+3. 下载 **待审材料 JSON** 与 **出处索引 CSV**，在知危鉴「材料工作台 → 导入与审核」上传 JSON。CSV 留作出处清单。人工关联后，可将知危鉴导出的回执带回本页，选择只导出未关联的材料。两个下载文件会同步筛选。
 
-核心设计原则是**防幻觉**：所有 AI 结论必须引用原文证据，原文未提及的内容明确标注，确保知识生产可追溯、可验证。
+## 跟进新的灾情
 
-**应用场景**：应急管理部门案例学习、高校应急专业教学、企业应急预案复盘、公众灾害科普。
+从首页选择 **粘贴公开报道**，填入标题和一段连续原文。可另记发布机构、报道时间、事发日期、原文链接、图文出处页及署名说明。每次加入一条，后续报道可以继续添加。对同一事件的不同说法分别保留，确认是否为同一来源的转载。日期未知时留空，手动概括为空时沿用摘录。
 
----
+- **公开材料登记**只处理粘贴的文字和链接，不抓取网页、下载图片或推断灾情。点击外链时由浏览器打开原网站。链接需使用 HTTP(S) 域名，可保留常见文章编号、查询参数、章节锚点或 PDF 页码。常见跟踪参数会移除，无法确认的参数需要手动核对。
+- **知危鉴待审包**沿用 `zhiweijian.cases.v1`，只包含标题、来源编号、原文链接与证据。每包最多 50 条、2 MiB。摘录和概括各最多 2000 字符。
+- **独立出处索引**为 UTF-8 CSV。首列 `material_id` 与知危鉴审核回执使用同一材料编号。发布时间、图片出处、署名、事发日期等补充信息请保存在 CSV 中。修改图注不改变关联关系。
+- **隐私与版权**请仅粘贴可公开分享的短摘录并保留出处。不要上传内部报告、登录链接、密钥或受灾人员个人信息。图片在原发布页查看，使用前应核实许可。当前会话不会自动归档，刷新前请下载。手工摘录需与原文核对。
 
-## 功能链路
+## 知乎检索与 AI 萃取
 
 ```
 知乎账号登录（OAuth 解锁） → 智能检索 → 案例萃取 → 案例分析 → AI 综合复盘
@@ -96,7 +86,7 @@
 
 #### 从知危鉴带回审核进度
 
-1. 在知危鉴的「灾害案例库 → 导入与审核」导入待审包，人工核对和关联材料。展开「导出审核回执」，下载审核回执 JSON。默认取最近一次导入的批次，也可以选择整个会话。
+1. 在知危鉴「材料工作台 → 导入与审核」导入待审包，人工核对和关联材料。展开「导出审核回执」，下载审核回执 JSON。默认取最近一次导入的批次，也可以选择整个会话。
 2. 回到知乎助手当前这批萃取结果，在「导出报告 → 审核回执核对」选择回执。文件上传至当前 Streamlit 应用处理，不会转发至知乎、模型或另一应用。请只上传回执，勿上传工作区备份。
 3. 查看对照表。手动排除的材料不参与比对。默认保留全部剩余材料，勾选「只导出未关联材料」后只会下载待审和无记录两类。全部已关联时不生成空包。更换文件、调整排除范围或重新萃取后，请重新确认选择。Markdown 报告与原始案例始终保留。
 
@@ -121,34 +111,10 @@ python -m unittest discover -s tests -p test_case_receipt.py -v
 
 #### 文件内容与限制
 
-- 案例包采用 `zhiweijian.cases.v1` 格式，只含标题、来源编号、链接和各维度的结论与引文。原文链接在展示、下载和追问时都去掉查询参数和片段。案例包不写入正文、评论、登录信息或审核状态。
+- 案例包采用 `zhiweijian.cases.v1` 格式，只含标题、来源编号、链接和各维度的结论与引文。知乎原文链接在展示、下载和追问时都去掉查询参数和片段。案例包不写入正文、评论、登录信息或审核状态。
 - 引文会再次与本次萃取使用的前 6000 个正文字符比对，允许中文排版空白差异。缺少匹配引文的维度会被略过，无有效引文的案例和完全重复的记录不会导出。
 - 相同来源或相同引文会得到提示。转载内容可能来自同一份材料，请核对原始出处和结论。引文匹配本身无法证明结论正确。
 - 每包最多 50 条、2 MiB。标题最多 300 字符，编号最多 128 字符，链接最多 2048 字符，每条结论和引文各最多 2000 字符。超限时页面会提示，Markdown 仍可下载。
-
----
-
-## 防幻觉机制
-
-本项目的核心设计原则：**所有萃取结论严格基于知乎原文证据片段**。
-
-- 萃取提示词强制要求每条结论附原文证据片段
-- 原文未提及内容统一标注「⚠️ 原文未提及」
-- 不编造灾害数据、事件、时间
-- 追问回答引用原文证据，无答案时明确回复「根据已有材料无法回答此问题」
-
----
-
-## 技术栈
-
-- **应用框架**：Streamlit（入口 `app.py`，引文核对与待审案例包生成见 `case_bundle.py`，离线事件与来源比对见 `event_review.py`）
-- **数据源**：知乎开放平台（搜索 API + 直答 Agent API）
-- **账号登录**：知乎 OAuth 2.0（Authorization Code Flow）
-- **数据处理**：pandas；HTTP 请求：requests
-- **部署**：Streamlit Community Cloud（连接 GitHub 仓库，push 后自动部署）
-- **主题配色**：专业蓝 · 知乎系（主色 `#0066FF`）
-
----
 
 ## 快速开始
 
@@ -164,103 +130,29 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-先按下节配置知乎 OAuth 应用凭证，打开 http://localhost:8501 完成登录。使用检索和萃取功能还需部署环境提供 Access Secret，或登录后在侧栏输入自己的 [Access Secret](https://developer.zhihu.com/profile)。
+直接访问 [本机公开资料示例](http://localhost:8501/?mode=reports)。公开整理无需 Secrets。启动知乎检索时请按下表配置 OAuth，搜索与直答另需部署端或登录后的侧栏提供 Access Secret。
 
----
+## 仅知乎模式需要的配置
 
-## 配置说明（Secrets / 环境变量）
-
-在 `.streamlit/secrets.toml`（本地，已被 .gitignore 排除）或 Streamlit Cloud 的 **Settings → Secrets** 中配置。
-
-> **TOML 格式要求**：每行一个 `键 = "值"`，等号后不能换行。
+在本地 `.streamlit/secrets.toml` 或 Streamlit Cloud 的 **Settings → Secrets** 设置。仓库中只放示例文件。请使用自己的回调地址，并与开放平台登记值逐字符核对。
 
 | 变量 | 必填 | 说明 |
 |---|---|---|
-| `ZHIHU_ACCESS_SECRET` | 是 | 知乎数据开放平台个人中心申请的 Access Secret，用于搜索 API 与直答 Agent API |
+| `ZHIHU_ACCESS_SECRET` | 搜索与直答需要 | 知乎数据开放平台个人中心申请的 Access Secret，用于搜索 API 与直答 Agent API |
 | `ZHIHU_OAUTH_APP_ID` | OAuth 登录需要 | 知乎 OAuth 应用 App ID |
 | `ZHIHU_OAUTH_APP_KEY` | OAuth 登录需要 | 知乎 OAuth 应用 App Key |
 | `ZHIHU_OAUTH_REDIRECT_URI` | OAuth 登录需要 | 授权回调地址，必须与开放平台登记值逐字符一致 |
 
-可选覆盖项（一般使用默认值即可）：`ZHIHU_API_BASE`、`ZHIHU_SEARCH_PATH`、`ZHIHU_AGENT_PATH`、`ZHIHU_QUOTA_PATH`、`ZHIHU_OAUTH_AUTHORIZE`、`ZHIHU_OAUTH_TOKEN`、`ZHIHU_OAUTH_USER`。
+在 [Streamlit Community Cloud](https://share.streamlit.io/) 中选择 GitHub 仓库、部署分支和入口 `app.py`。用不含登录凭据的链接打开应用，在公开页检查两种下载，再单独验证已配置的知乎登录流程。
 
-> 通过知乎开放平台申请应用权限，请核对授权回调地址和登记值。
+## 开发与离线验证
 
----
+- `app.py` 是部署入口，保留知乎登录、萃取、复盘和审核回执核对。
+- `public_reports.py` 处理来源、日期、图片署名和 CSV，`public_reports_ui.py` 提供桌面对读及编辑页。
+- `case_bundle.py` 负责引文和 v1 案例包，`case_receipt.py` 负责材料编号和回执，`event_review.py` 负责离线对读提示。
 
-## 部署指南（Streamlit Cloud）
-
-1. 将本仓库推送到 GitHub
-2. 在 [share.streamlit.io](https://share.streamlit.io) 连接仓库并部署，Main file path 填 `app.py`
-3. 在应用 **Settings → Secrets** 中添加 `ZHIHU_ACCESS_SECRET`（搜索 / 直答）以及 `ZHIHU_OAUTH_APP_ID`、`ZHIHU_OAUTH_APP_KEY`、`ZHIHU_OAUTH_REDIRECT_URI`（登录）
-4. push 到 main 分支后 1–2 分钟自动重新部署
-5. 注意：Streamlit 页面默认不允许被第三方站点 iframe 嵌套（CSP `frame-ancestors`），在知乎站内预览框中可能显示拦截页，**直接新标签页打开 Demo 链接即可正常使用**
-
----
-
-## 项目结构
-
-```
-├── app.py                              # 唯一部署入口，全部页面与逻辑（含 OAuth 全流程）
-├── requirements.txt                    # 依赖：streamlit / requests / pandas
-├── README.md                           # 项目说明（本文件）
-├── .gitignore                          # 忽略规则
-│
-├── .streamlit/
-│   ├── config.toml                     # Streamlit 主题配置（知乎蓝）
-│   └── secrets.toml.example            # 密钥配置示例（复制为 secrets.toml 后填值）
-│
-├── .devcontainer/
-│   └── devcontainer.json               # 开发容器配置
-│
-├── assets/
-│   ├── bell.png                        # 原创「应急警钟」IP 形象
-│   └── brand/
-│       └── project_icon.png            # 项目封面图（OAuth 申请 & 赛事用）
-│
-├── brand/
-│   ├── content.md                      # 品牌策略与文案规范
-│   └── brand_identity/
-│       └── brand_identity.html         # 品牌识别手册（可视化）
-│
-├── zhihu_blue_theme/
-│   ├── palette.html                    # 配色方案可视化色板
-│   ├── .streamlit/config.toml          # 主题配置参考
-│   └── assets/custom.css               # 自定义样式参考
-│
-├── docs/
-│   ├── 演示视频脚本.md                  # 产品演示视频分镜脚本
-│   ├── 赛事竞品分析报告.html            # 150+ 参赛项目竞品分析
-│   └── 公众号推文.html                  # 微信公众号推文（可直接粘贴发布）
+```bash
+python -m unittest discover -s tests -v
 ```
 
----
-
-## 设计与版权说明
-
-- 项目 IP 形象「**应急警钟**」（警钟 + 水滴 + 翻开的书本，寓意"安全警钟长鸣、知识守护生命"）为**团队原创设计**，版权归本项目团队所有
-- 项目早期曾试用知乎官方吉祥物刘看山素材，正式版本已全部移除，未在发布产物中使用第三方受保护 IP
-- 应用提取与展示的知乎内容版权归原作者及知乎所有，本项目仅作学习、教学与应急研究用途
-- 品牌名「知危鉴」取意：知乎生态 + 应急灾害领域 + 复盘镜鉴
-
----
-
-## 已知限制
-
-- 知乎 OAuth 登录依赖真实有效的 App ID / App Key；赛事临时测试凭证无法换取 token（服务端返回 `code=20001 Access denied: not exists`），需以开放平台 / 赛事平台正式分配的凭证为准
-- 直答 Agent 输出为生成式结果，虽有强制证据引用机制，关键结论仍建议人工复核后用于真实应急决策
-- API 调用受开放平台额度限制，额度耗尽时页面给出友好提示
-
----
-
-## 团队
-
-| 角色 | 信息 |
-|---|---|
-| 品牌名 | 知危鉴 |
-| 团队名 | 应急有我 |
-| 赛道 | 知识炼金场 |
-| 赛事 | 知乎黑客松 2026 校园新锐季 |
-
----
-
-> 📦 本仓库为知乎黑客松 2026 参赛封存版本（封存于 2026-09-20）。
+测试覆盖手工录入、材料与索引对应、审核回执筛选、登录隔离及知乎萃取流程。模型结果、媒体报道和照片均需独立核实。

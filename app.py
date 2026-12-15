@@ -13,6 +13,7 @@ from case_bundle import (BODY_LIMIT, DIMENSIONS, _source_url, build_bundle, bund
                          quote_key, verify_claim)
 from case_receipt import MAX_RECEIPT_BYTES, check_receipt
 from event_review import review_cases
+from public_reports_ui import open_reports, render_reports, report_intro
 
 # ============================================================
 # 知危鉴 · 灾害应急案例AI萃取助手 - 完整四层流程
@@ -1055,6 +1056,11 @@ def receipt_export(bundle, numbers):
 # ============================================================
 st.set_page_config(page_title="知危鉴 · 灾害应急案例AI萃取助手", page_icon="🌊", layout="wide")
 
+# 公开材料无需授权。与登录回调、搜索、模型及其凭据完全分开。
+if st.query_params.get("mode") == "reports" or st.session_state.get("reports_open"):
+    render_reports(receipt_export)
+    st.stop()
+
 # ============================================================
 # OAuth 回调处理（必须在侧边栏/主界面渲染前执行）
 # ============================================================
@@ -1068,11 +1074,17 @@ html, body, [data-testid="stAppViewContainer"] { background: #F8FAFC !important;
 [data-testid="stHeader"] { background: rgba(248,250,252,0.9) !important; }
 [data-testid="stSidebar"] { background: #FFFFFF !important; border-right: 1px solid #E2E8F0 !important; }
 .block-container { padding-top: calc(4.75rem + env(safe-area-inset-top, 0px)) !important; max-width: 1280px; }
-.brand-banner { margin-bottom: 16px; padding: 26px 30px; border-radius: 14px; background: linear-gradient(120deg, #0666ef, #0044aa); color: white; }
-.brand-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 16px; font-size: 38px; line-height: 1.2; font-weight: 900; }
+.brand-banner { padding: 25px 30px; border-radius: 6px; border-top: 4px solid #d99560; background: #15363c; color: white; }
+.brand-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 16px; font: 700 34px/1.3 "Songti SC","SimSun",serif; }
 .brand-heading span { font-size: 18px; font-weight: 600; }
 .brand-summary { margin-top: 10px; font-size: 14px; line-height: 1.6; }
 .st-key-login_panel { background: white; }
+.st-key-reports_intro {background:white;border-radius:6px!important}
+.st-key-reports_intro [data-testid="stCaptionContainer"] {opacity:1}
+.st-key-reports_intro [data-testid="stCaptionContainer"] p {color:#425963!important}
+.st-key-reports_intro .st-key-start_reports .stButton > button {background:#15363c!important}
+.st-key-reports_intro .stButton > button {background:#00655e!important;min-height:44px}
+.st-key-reports_intro .stButton > button p {color:white!important}
 .st-key-oauth_login button[data-testid], .st-key-oauth_login_main button[data-testid] { min-height: 48px; background: #0859cd !important; }
 .st-key-login_panel [data-testid="stCaptionContainer"] { opacity: 1; }
 .st-key-login_panel [data-testid="stCaptionContainer"] p { color: #475569 !important; }
@@ -1140,11 +1152,11 @@ hr { border-color: #E2E8F0 !important; }
 }
 </style>""", unsafe_allow_html=True)
 
-# 知乎蓝头部：巨型粗体标题 + 知乎蓝渐变封面
+# 公开资料与知乎检索共用的首页
 st.markdown("""
 <div class="brand-banner">
   <div class="brand-heading" role="heading" aria-level="1">知危鉴<span>灾害应急案例 AI 萃取助手</span></div>
-  <div class="brand-summary">让每一条应急经验都有据可查</div>
+  <div class="brand-summary">从现场图文到调查报告，保留每条摘录的出处。</div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -1179,7 +1191,7 @@ if "restored_hint" not in st.session_state:
 # ===== 侧边栏：登录与配置 =====
 with st.sidebar:
     st.image(BELL_IMAGE, width=96)
-    st.caption("知危鉴 · 🔔 应急警钟陪你萃取案例知识")
+    st.caption("知危鉴 · 灾害案例资料工具")
 
     # ===== 知乎账号登录（OAuth，人气奖参考：接入知乎登录的用户数） =====
     st.markdown("### 👤 知乎账号登录")
@@ -1192,7 +1204,7 @@ with st.sidebar:
         avatar = oauth_user.get("avatar_path", "")
         if avatar:
             st.image(avatar, width=48)
-        st.caption("感谢登录支持！人气奖以接入知乎登录的用户数为重要参考")
+        st.button("整理公开报道", key="logged_in_reports", on_click=open_reports)
         if st.button("🚪 退出登录", key="oauth_logout"):
             # 同一浏览器窗口可能切换用户，清除本会话的凭据、案例、报告和历史记录。
             st.session_state.clear()
@@ -1212,10 +1224,11 @@ with st.sidebar:
         st.warning(oauth_error)
     st.markdown("---")
 
-# 登录前只显示使用说明和授权入口。
+# 公开资料整理独立开放，知乎接口仍需授权。
 if not oauth_user:
+    report_intro()
     if not (oauth_app_id and oauth_app_key):
-        st.warning("当前站点尚未配置知乎登录。请联系部署者配置 App ID 和 App Key，完成后刷新页面。")
+        st.warning("当前站点尚未配置知乎登录。上方的公开报道整理和下载可直接使用。")
         st.stop()
     with st.container(border=True, key="login_panel"):
         intro, handoff = st.columns(2, gap="large")
@@ -1228,7 +1241,7 @@ if not oauth_user:
                 st.warning(oauth_error)
         with handoff:
             st.subheader("与灾害案例库配合使用", anchor=False)
-            st.markdown("把待审案例包手动导入[知危鉴](https://zhiweijian-4htwmwawbylnwo4jdnfuvn.streamlit.app/)的「灾害案例库 → 导入与审核」。")
+            st.markdown("在[知危鉴](https://zhiweijian-4htwmwawbylnwo4jdnfuvn.streamlit.app/)的「导入与审核」中上传待审案例包。")
             st.write("人工关联后，在本页「导出报告 → 审核回执核对」上传回执，可只导出未关联材料。")
             st.caption("两端不会自动同步。回执只含材料编号和关联状态，请勿上传工作区备份。")
     st.stop()
@@ -1308,7 +1321,7 @@ with st.sidebar:
     # 清空操作
     if st.session_state.extracted_cases:
         st.markdown("---")
-        if st.button("🗑️ 清空萃取结果", use_container_width=True):
+        if st.button("🗑️ 清空萃取结果", width="stretch"):
             replace_case_results([])
             st.rerun()
 
@@ -1339,14 +1352,14 @@ with col_cnt:
     result_count = st.select_slider("结果数", options=[3, 5, 10], value=10, key="result_count")
 with col_btn:
     st.write("")
-    search_btn = st.button("检索", type="primary", use_container_width=True)
+    search_btn = st.button("检索", type="primary", width="stretch")
 
 st.markdown("**热门案例快捷检索：**")
 quick_cols = st.columns(4)
 quick_cases = ["城市内涝", "台风", "矿山事故", "地质灾害"]
 for i, case in enumerate(quick_cases):
     with quick_cols[i]:
-        if st.button(case, key=f"quick_{case}", use_container_width=True,
+        if st.button(case, key=f"quick_{case}", width="stretch",
                      on_click=select_search_keyword, args=(case,)):
             search_btn = True
 
@@ -1609,7 +1622,7 @@ else:
             }
             for i, c in enumerate(st.session_state.extracted_cases)
         ])
-        st.bar_chart(chart_data.set_index("案例"), color=["#10B981", "#F59E0B"], use_container_width=True)
+        st.bar_chart(chart_data.set_index("案例"), color=["#10B981", "#F59E0B"], width="stretch")
         st.caption("绿色表示引文匹配，黄色表示原文未提及或引文未核实。")
 
     # 共性汇总
@@ -1709,7 +1722,7 @@ else:
             data=export_md,
             file_name=f"知危鉴_应急案例报告_{time.strftime('%Y%m%d_%H%M')}.md",
             mime="text/markdown",
-            use_container_width=True,
+            width="stretch",
         )
         st.caption("含全部萃取案例、共性分析、复盘报告，可用于离线复盘与分享")
 
@@ -1735,10 +1748,10 @@ else:
         ask_input = st.text_input("针对案例或复盘报告追问", key="ask_input", placeholder="例如：这次救援中物资调度为何滞后？")
     with ask_cols[1]:
         st.write("")
-        ask_btn = st.button("追问", type="primary", use_container_width=True)
+        ask_btn = st.button("追问", type="primary", width="stretch")
 
     if st.session_state.get("chat_history"):
-        if st.button("🗑️ 清空对话", use_container_width=True):
+        if st.button("🗑️ 清空对话", width="stretch"):
             st.session_state.chat_history = []
             st.rerun()
 
