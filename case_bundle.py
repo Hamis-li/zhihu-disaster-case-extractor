@@ -15,6 +15,7 @@ DIMENSIONS = [
 BODY_LIMIT = 6000
 MAX_CASES = 50
 MAX_BYTES = 2 * 1024 * 1024
+SCHEMA = "zhiweijian.cases.v1"
 
 
 def quote_key(text):
@@ -123,7 +124,7 @@ def build_bundle(cases):
                 raise ValueError(f"待审案例包最多 {MAX_CASES} 个案例，请分批导出。")
     if not rows:
         raise ValueError("没有可与输入正文匹配的引文，无法导出待审案例包。")
-    bundle = {"schema": "zhiweijian.cases.v1", "cases": rows}
+    bundle = {"schema": SCHEMA, "cases": rows}
     bundle_bytes(bundle)
     return bundle
 

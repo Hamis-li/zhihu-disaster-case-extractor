@@ -46,8 +46,9 @@ config.toml
 
 # ===== 图片（保留 assets/ 下的品牌资产） =====
 *.png
+!docs/reports-demo.png
 !assets/bell.png
 !assets/brand/project_icon.png
 
-# ===== docx 源文件（PDF 已归档，docx 不入库） =====
+# ===== 内部计划书原件 =====
 知危鉴_项目计划书.docx
