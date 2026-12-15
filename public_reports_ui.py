@@ -55,13 +55,22 @@ STYLE = """
 """
 
 
+def _begin_editor(index):
+    # 每次打开编辑器都分配新的表单标识。校验失败的重绘沿用原标识，保留已填内容。
+    st.session_state.report_form_id = st.session_state.get("report_form_id", 0) + 1
+    st.session_state.report_editor = index
+
+
 def open_reports(event=None):
     if not st.session_state.get("reports"):
         st.session_state.reports = EXAMPLES[event][1]() if event in EXAMPLES else []
         st.session_state.report_example = event
         st.session_state.report_page = 0
     st.session_state.reports_open = True
-    st.session_state.report_editor = None if st.session_state.reports else -1
+    if st.session_state.reports:
+        st.session_state.report_editor = None
+    else:
+        _begin_editor(-1)
 
 
 def report_intro():
@@ -86,22 +95,29 @@ def _editor(index):
     dimensions = [name for name, _ in DIMENSIONS]
     saved_claim = evidence.get("claim") if evidence.get("claim") != evidence.get("quote") else ""
     st.caption("星号为必填。每次提交一篇，可连续添加。只粘贴可公开分享的短摘录，请勿填写身份信息或授权链接。")
-    with st.form("report_entry"):
+    form = f"report_entry_{st.session_state.report_form_id}"
+    with st.form(form):
         left, right = st.columns([1.4, 1], gap="large")
         with left:
-            title = st.text_input("报道标题 *", row.get("title", ""), max_chars=300, key="report_title")
-            source = st.text_input("原文链接", row.get("source_url", ""), placeholder="https://…  或留空仅记文字")
+            title = st.text_input("报道标题 *", row.get("title", ""), max_chars=300, key=f"{form}_title")
+            source = st.text_input("原文链接", row.get("source_url", ""), key=f"{form}_source",
+                                   placeholder="https://…  或留空仅记文字")
             quote = st.text_area("原文摘录 *", evidence.get("quote", ""), height=110, max_chars=2000,
-                                 placeholder="粘贴原文的一段连续文字。", key="report_quote")
-            dim = st.selectbox("材料维度", dimensions, index=dimensions.index(evidence.get("dimension", dimensions[0])))
-            claim = st.text_input("你的概括", saved_claim, max_chars=2000, placeholder="留空时沿用摘录")
+                                 placeholder="粘贴原文的一段连续文字。", key=f"{form}_quote")
+            dim = st.selectbox("材料维度", dimensions, key=f"{form}_dimension",
+                               index=dimensions.index(evidence.get("dimension", dimensions[0])))
+            claim = st.text_input("你的概括", saved_claim, max_chars=2000, key=f"{form}_claim",
+                                  placeholder="留空时沿用摘录")
         with right:
-            publisher = st.text_input("发布机构", prev.publisher if prev else "", max_chars=160)
-            published = st.text_input("发布时间", prev.published if prev else "", placeholder="2021-07-21 01:45 或仅填日期")
-            event = st.text_input("事发日期", prev.event_date if prev else "", placeholder="2021-07-20，未知可留空")
-            photo = st.text_input("图文出处页", prev.photo_url if prev else "", placeholder="含照片、署名或图注的公开页面")
+            publisher = st.text_input("发布机构", prev.publisher if prev else "", max_chars=160, key=f"{form}_publisher")
+            published = st.text_input("发布时间", prev.published if prev else "", key=f"{form}_published",
+                                      placeholder="2021-07-21 01:45 或仅填日期")
+            event = st.text_input("事发日期", prev.event_date if prev else "", key=f"{form}_event",
+                                  placeholder="2021-07-20，未知可留空")
+            photo = st.text_input("图文出处页", prev.photo_url if prev else "", key=f"{form}_photo",
+                                  placeholder="含照片、署名或图注的公开页面")
             credit = st.text_input("图片署名与说明", prev.photo_credit if prev else "", max_chars=400,
-                                   placeholder="拍摄时间、地点、图注及原署名")
+                                   placeholder="拍摄时间、地点、图注及原署名", key=f"{form}_credit")
             st.caption("链接会移除常见跟踪参数。请核实发布机构、日期、图像出处和使用许可。")
         save, cancel = st.columns([1, 3])
         submitted = save.form_submit_button("保存修改" if prev else "加入材料", type="primary", width="stretch")
@@ -156,13 +172,14 @@ def _card(report, i):
             st.caption("仅有摘录，待补原文链接。")
         with st.container(horizontal=True, vertical_alignment="center"):
             if st.button("编辑", key=f"edit_source_{i}"):
-                st.session_state.report_editor = i
+                _begin_editor(i)
                 st.rerun()
             with st.popover("移除", key=f"drop_source_{i}"):
                 if st.button(f"确认移除第 {i+1} 条", key=f"confirm_drop_{i}"):
                     st.session_state.reports.pop(i)
                     st.session_state.report_example = None
-                    st.session_state.report_editor = None if st.session_state.reports else -1
+                    if not st.session_state.reports:
+                        _begin_editor(-1)
                     st.rerun()
             if source:
                 st.text(urlsplit(source).netloc)
@@ -230,7 +247,7 @@ def render_reports(receipt_export):
                             st.query_params["event"] = other
                         st.rerun()
                 if st.button("添加报道", key="add_report", type="primary", disabled=len(reports) >= MAX_CASES):
-                    st.session_state.report_editor = -1
+                    _begin_editor(-1)
                     st.rerun()
             if not reports:
                 st.button("载入会宁示例", on_click=open_reports, args=("huining",))

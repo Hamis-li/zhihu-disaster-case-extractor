@@ -102,6 +102,12 @@ class PublicPageTests(unittest.TestCase):
     def tearDown(self):
         self.http.assert_not_called()
 
+    def field(self, label):
+        return next(widget for widget in self.app.text_input if widget.label == label)
+
+    def submit(self):
+        return next(b for b in self.app.button if b.label in ("加入材料", "保存修改")).click()
+
     def downloads(self, action, count):
         self.download.reset_mock()
         action.run()
@@ -139,7 +145,9 @@ class PublicPageTests(unittest.TestCase):
         self.assertIn("12 月 15 日 8 时", rows[1]["evidence"][0]["claim"])
         history = self.downloads(self.app.button(key="switch_example").click(), 2)
         self.assertEqual(history, [r.case for r in zhengzhou_examples()])
-        self.assertEqual(self.app.query_params["event"], ["zhengzhou"])
+        # AppTest 1.63 将单值参数表示为列表，1.68 返回字符串。
+        event = self.app.query_params["event"]
+        self.assertEqual([event] if isinstance(event, str) else event, ["zhengzhou"])
         self.app.button(key="confirm_drop_0").click().run()
         self.assertFalse(self.app.exception)
         self.assertFalse(any(b.key == "switch_example" for b in self.app.button))
@@ -150,27 +158,68 @@ class PublicPageTests(unittest.TestCase):
         self.app.run()
         self.app.button(key="start_reports").click().run()
         self.assertFalse(self.app.exception)
-        self.app.text_input(key="report_title").input("第一篇")
-        submit = lambda: next(b for b in self.app.button if b.label in ("加入材料", "保存修改")).click()
-        submit().run()
+        self.field("报道标题 *").input("第一篇")
+        self.submit().run()
         self.assertTrue(self.app.error)
-        self.assertEqual(self.app.text_input(key="report_title").value, "第一篇")
-        self.app.text_area(key="report_quote").input("公开照片及文字。")
-        rows = self.downloads(submit(), 1)
+        self.assertEqual(self.field("报道标题 *").value, "第一篇")
+        self.app.text_area[0].input("公开照片及文字。")
+        rows = self.downloads(self.submit(), 1)
         self.app.button(key="edit_source_0").click().run()
-        self.app.text_input(key="report_title").input("改后标题")
-        revised = self.downloads(submit(), 1)
+        self.field("报道标题 *").input("改后标题")
+        revised = self.downloads(self.submit(), 1)
         self.assertNotEqual(rows, revised)
         self.app.button(key="add_report").click().run()
-        self.assertEqual(self.app.text_input(key="report_title").value, "")
-        self.app.text_input(key="report_title").input("第二篇")
-        self.app.text_area(key="report_quote").input("第二段。")
-        self.assertEqual(self.downloads(submit(), 2)[0], revised[0])
+        self.assertEqual(self.field("报道标题 *").value, "")
+        self.assertEqual(self.app.text_area[0].value, "")
+        self.field("报道标题 *").input("第二篇")
+        self.app.text_area[0].input("第二段。")
+        self.assertEqual(self.downloads(self.submit(), 2)[0], revised[0])
         self.app.button(key="clear_reports").click().run()
         self.assertFalse(self.app.exception)
         self.assertFalse(self.app.session_state["reports"])
         self.assertFalse(self.app.file_uploader)
         self.assertNotIn("cfg_secret", self.app.session_state)
+
+    def test_editing_other_report_and_cancelling_do_not_transfer_drafts(self):
+        self.app.query_params["mode"] = "reports"
+        self.app.query_params["event"] = "huining"
+        first, second = self.downloads(self.app, 2)
+        self.app.button(key="edit_source_0").click().run()
+        self.assertEqual(self.field("报道标题 *").value, first["title"])
+        self.field("报道标题 *").input("已保存的标题")
+        self.field("发布机构").input("第一条的发布机构")
+        saved = self.downloads(self.submit(), 2)
+        self.assertEqual(saved[0]["title"], "已保存的标题")
+        self.assertEqual(saved[1], second)
+
+        self.app.button(key="edit_source_1").click().run()
+        self.assertEqual(self.field("报道标题 *").value, second["title"])
+        self.assertEqual(self.field("原文链接").value, second["source_url"])
+        self.assertEqual(self.field("发布机构").value, "应急管理部")
+        self.assertEqual(self.field("图文出处页").value, "")
+        self.assertEqual(self.field("图片署名与说明").value, "")
+        evidence = second["evidence"][0]
+        self.assertEqual(self.app.text_area[0].value, evidence["quote"])
+        self.assertEqual(self.app.selectbox[0].value, evidence["dimension"])
+        self.assertEqual(self.field("你的概括").value, evidence["claim"])
+        self.field("报道标题 *").input("不应保存的草稿")
+        self.field("发布时间").input("错误日期")
+        self.submit().run()
+        self.assertTrue(self.app.error)
+        self.assertEqual(self.field("报道标题 *").value, "不应保存的草稿")
+        cancel = next(b for b in self.app.button if b.label == "取消")
+        self.assertEqual(self.downloads(cancel.click(), 2), saved)
+
+        self.app.button(key="edit_source_1").click().run()
+        self.assertEqual(self.field("报道标题 *").value, second["title"])
+        self.assertEqual(self.field("发布时间").value, "2026-12-15 21:15")
+        self.field("报道标题 *").input("修订第二条")
+        revised = self.downloads(self.submit(), 2)
+        self.assertEqual(revised[0], saved[0])
+        self.assertEqual(revised[1], {**second, "title": "修订第二条"})
+        self.app.button(key="add_report").click().run()
+        self.assertTrue(all(field.value == "" for field in [*self.app.text_input, *self.app.text_area]))
+        self.assertEqual(self.app.selectbox[0].value, "事件概况")
 
 
 if __name__ == "__main__":
