@@ -138,7 +138,7 @@ streamlit run app.py
 
 可选覆盖项（一般使用默认值即可）：`ZHIHU_API_BASE`、`ZHIHU_SEARCH_PATH`、`ZHIHU_AGENT_PATH`、`ZHIHU_QUOTA_PATH`、`ZHIHU_OAUTH_AUTHORIZE`、`ZHIHU_OAUTH_TOKEN`、`ZHIHU_OAUTH_USER`。
 
-> **OAuth 申请通道**：发邮件至 openplatform@zhihu.com，申请材料需含应用名称、简介、≥256×256 图标、授权回调地址、申请人信息；`redirect_uri` 必须与申请 / 赛事登记值**逐字符一致**（协议、域名、路径、末尾斜杠都要相同）。
+> 通过知乎开放平台申请应用权限，请核对授权回调地址和登记值。
 
 ---
 
@@ -183,9 +183,7 @@ streamlit run app.py
 │   └── assets/custom.css               # 自定义样式参考
 │
 ├── docs/
-│   ├── 知危鉴_项目计划书.pdf            # 项目计划书（最终版）
 │   ├── 演示视频脚本.md                  # 产品演示视频分镜脚本
-│   ├── OAuth申请邮件_草稿.txt           # OAuth 应用申请邮件模板
 │   ├── 赛事竞品分析报告.html            # 150+ 参赛项目竞品分析
 │   └── 公众号推文.html                  # 微信公众号推文（可直接粘贴发布）
 ```
@@ -215,7 +213,6 @@ streamlit run app.py
 |---|---|
 | 品牌名 | 知危鉴 |
 | 团队名 | 应急有我 |
-| 队长 / 知乎 ID | 木心引力（李鑫，应急管理大学 MPA） |
 | 赛道 | 知识炼金场 |
 | 赛事 | 知乎黑客松 2026 校园新锐季 |
 

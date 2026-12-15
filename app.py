@@ -1095,7 +1095,7 @@ with st.sidebar:
             st.caption(f"App Key: {'✅ 已配置' if oauth_app_key else '❌ 未配置'}")
             st.caption(f"回调地址: {oauth_redirect}")
             st.caption("OAuth 是人气奖加分项，不影响主功能使用")
-            st.caption("凭证获取：赛事答疑群追问小助理 或 邮件 openplatform@zhihu.com")
+            st.caption("通过知乎开放平台了解应用凭证申请方式。")
     if oauth_error:
         st.warning(oauth_error)
     st.markdown("---")
